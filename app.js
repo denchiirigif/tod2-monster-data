@@ -1,0 +1,2160 @@
+// ToD2 モンスター確認ページ。データは data/monsters.json（tools/build_monster_json.py で作る）
+"use strict";
+let D, cur = 0;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const isEmpty = v => v === undefined || String(v).trim() === "";
+
+// 『データ』シートの列は並べ替えられることがあるので、列の位置ではなく見出し（区分＋名前）で探す
+function col(label, group) {
+  const i = D.columns.findIndex(c => c.label === label && (!group || c.group === group));
+  return i;
+}
+function val(m, label, group) {
+  const i = col(label, group);
+  return i < 0 ? undefined : m.v[i];
+}
+const pct = v => (Number(v) > 0 ? "+" : "") + Number(v) + "%";
+
+// 選べるモンスター（組ごとに No の順で出す。エルレイン(1)(2) はデータが同じなので 1 つ）
+// RTA で戦う雑魚（2026-11-28 ユーザー指定。開発者モードだけのチェック「RTAで戦う雑魚」で絞る）。147 はページの名前では「バンデット」
+const RTA_ZAKO = [9, 28, 96, 100, 71, 108, 39, 27, 149, 147, 62];
+const TARGETS = [
+  ["ボス", [167, 213, 142, 162, 161, 77, 43, 218, 35, 59, 106, 101, 2, 137, 143, 144, 48, 1, 203, 181]],
+  ["イベント戦などで戦う敵", [51, 91, 99, 169, 189, 58, 11, 17, 186, 148, 20, 173, 174, 117, 159, 60, 37, 41, 102, 109]],   // 2026-11-28 ユーザー指定で 9 アスプ・28 ウェアラット・96 スナーク・100 スライム を外した（RTA_ZAKO へ）   // 2026-11-25 ユーザー指定でスライム(100)・センチュリオン(102)・ティアマット(109) を足した
+];
+
+// 選択欄の並び替え（2026-11-20 ユーザー指定）。[値, 表示]
+// 2026-11-28 ユーザー指定: ボス・強制戦闘は「その中をストーリーで戦う順」にし、単独の「ストーリーで戦う順」は消した
+const SORT_KEYS = [["boss", "ボスのみ：ストーリーで戦う順"], ["forced", "イベント戦闘：ストーリーで戦う順"], ["id", "ID"], ["kana", "５０音"]];
+// 2026-11-28 ユーザー指定で作り替え（前は 優先度1～3 のプルダウン）。localStorage tod2mon_sel_v1 = {mode, by}
+const SEL_KEY = "tod2mon_sel_v1";
+const SEL_BY = [["story", "ストーリーで戦う順"], ["id", "ID順"], ["kana", "50音順"]];
+let selMode = "all", selBy = "story";   // 既定: すべての敵・ストーリーで戦う順
+try { const v = JSON.parse(localStorage.getItem(SEL_KEY)); if (v && ["boss", "forced", "rta", "all"].includes(v.mode)) selMode = v.mode; if (v && SEL_BY.some(([k]) => k === v.by)) selBy = v.by; } catch (e) {}
+// 並べ替えのキー（同じなら No の順）。一覧の元の並びにも使う
+const selKeys = () => selBy === "story" ? ["story", "id"] : selBy === "kana" ? ["kana", "id"] : ["id"];
+// RTA で戦う順（2026-11-20 ユーザー指定）。/ で並べた敵は同じ順位（次の優先で並ぶ）。2 回出る敵は最初の方。
+// ユーザーの表記からの読み替え: パーセキュータ → パーセキューター。エルレインは 2026-11-25 から 1・2 の 2 項目（ELREIN の所）。
+// 表にあってページにいない敵は飛ばす（スライム・センチュリオン・ティアマットは 2026-11-25 にページに足した）。この表にないページの敵（マグナディウエス・リムル）は最後
+const RTA_ORDER = [
+  "オウルベア", "ブエル", "ヴァサーゴ",   /* 2026-11-28 ユーザー指定で ウェアラット/アスプ/スナーク/スライム を外した（RTA_ZAKO へ） */ "バルバトス1", "フォルネウステイル", "フォルネウス",
+  "スケルトン/スペクター/ブルートリップ", "サブノック/オセ", "ヴェパール", "モンク/クレリック", "センチュリオン", "エルレイン1", "アラストル",
+  "グラシャラボラス", "ガルム", "ダンタリオン/セージ", "HRX-2", "アヴェンジャー/メイガス", "ハルファス",
+  "パーセキューター/インクイジター/ヘラルド/プロトタイプ", "バルバトス2", "ティアマット", "バルバトス3", "ガープ", "デッドジェネラル", "フェンリル",
+  "インクイジター", "グラディエーター", "エンジェルナイト", "エルレイン2", "-フォルトゥナ-",
+];
+const RTA_RANK = new Map();
+RTA_ORDER.forEach((g, k) => g.split("/").forEach(n => { if (!RTA_RANK.has(n)) RTA_RANK.set(n, k); }));
+// 50 音: 名前の前後の記号（-フォルトゥナ- の -）を除いて、日本語の並びで比べる
+const kanaKey = n => n.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+function sortVal(m, k) {
+  // ボス／イベント戦闘の敵が先、その中はストーリーで戦う順（表にない敵は後ろ）、ほかの敵は次の優先度で並ぶ
+  if (k === "boss") return TARGETS[0][1].includes(m.no) ? (RTA_RANK.get(m.name) ?? 998) : 9999;
+  if (k === "forced") return TARGETS.some(([, nos]) => nos.includes(m.no)) ? (RTA_RANK.get(m.name) ?? 998) : 9999;
+  if (k === "story") return RTA_RANK.get(m.name) ?? 999;   // ストーリーで戦う順（2026-11-28）
+  if (k === "id") return m.no;
+  return kanaKey(m.name);
+}
+function sortCmp(a, b, keys) {
+  for (const k of keys) {
+    const x = sortVal(a, k), y = sortVal(b, k);
+    const c = typeof x === "string" ? x.localeCompare(y, "ja") : x - y;
+    if (c) return c;
+  }
+  return a.no - b.no || (a.part || 0) - (b.part || 0);
+}
+// 項目の名前（URL の # と選択の保持に使う）。エルレインは 35-1・35-2
+const mkey = m => m.part ? `${m.no}-${m.part}` : String(m.no);
+
+// エルレイン 1 戦目と 2 戦目（2026-11-25 ユーザー指定で 2 項目に分けた。notes/モンスターデータ.md「エルレイン 1 戦目」。FPB 8946 で確認、実機は未確認）
+// データは同じ敵（No.35）。1 戦目（[0x1BADDC] = 57）だけ:
+// - 戦闘の始めに 攻撃 550・防御 250・知性 160 に書き換え（難易度の補正のあと。どの難易度でも同じ）
+// - HP が 最大 HP × 72 ÷ 100 未満になると戦闘が終わる（時間切れと同じ終わり方）→ 削る量 = 最大 HP − その値 + 1
+// - 詠唱中の鋼体なし
+// - HP 72% までに成り立たない行動パターン（P2・P3・P5・P7・P8: HP<1/2・<1/4）は出ないので表から外す
+// 1 と 2 で数値が違うパラメータ（HP・攻撃・防御・知性）は、どちらの項目でも値を黄色にする（ユーザー指定）
+const ELREIN = {no: 35, gonePat: [2, 3, 5, 7, 8], stat1: {攻撃: "550", 防御: "250", 知性: "160"}, diffStats: ["HP", "攻撃", "防御", "知性"]};
+function splitElrein(d) {
+  const i = d.monsters.findIndex(m => m.no === ELREIN.no);
+  if (i < 0) return;
+  const e = d.monsters[i];
+  d.monsters.splice(i, 1,
+    {...e, name: "エルレイン1", part: 1, patterns: e.patterns.filter(r => !ELREIN.gonePat.includes(Number(r[0])))},
+    {...e, name: "エルレイン2", part: 2});
+}
+
+// 種族（シートは 16 進）。名前はモンスター図鑑の表記。分かっていない値は ?（値）で出す
+const RACE = {0x00: "人", 0x01: "亜人", 0x02: "飛翼", 0x03: "甲殻類", 0x04: "水棲生物", 0x05: "爬虫類", 0x06: "植物", 0x07: "獣", 0x08: "悪魔", 0x09: "精霊",
+  0x0A: "不死者", 0x0B: "機械", 0x0C: "竜族", 0x0D: "精神体", 0x0E: "合成生物", 0x0F: "無機物", 0x10: "不定形・その他", 0x11: "神"};   // 02～07・09・0A・0C～0E は 2026-11-28 ユーザー指定
+// 鋼体（2026-11-24 ユーザーの依頼。tools/tod2_enemy_armor.py → m.armor）。表記は「回数 (種類 / 属性)」。
+// 属性のビット: 0 武（属性なし）・1 地・2 水・3 火・4 風・5 光・6 闇（推測。notes/モンスターデータ.md）。外れているのが 2 つまでなら「光以外」の形
+const ARMOR_EL = "武地水火風光闇";
+function armorElem(b) {
+  b &= 0x7F;
+  if (b === 0x7F) return "全属性";
+  const on = [...ARMOR_EL].filter((_, k) => b >> k & 1), off = [...ARMOR_EL].filter((_, k) => !(b >> k & 1));
+  return !on.length ? "なし" : off.length <= 2 ? off.join("・") + "以外" : on.join("・");
+}
+// 表記は「回数 (種類 の属性)」（2026-11-25 ユーザー指定。前は「回数 (種類：属性)」「回数 (技 / 武・風)」）。種類は 武攻・晶術・武・晶
+// 0x20 は「武」（2026-11-25 ユーザー指定。前は「武攻」→「2 (武 の風)」）
+const armorKind = b => ({0x20: "武", 0x40: "晶術", 0x60: "武・晶"})[b & 0x60] ?? "なし";
+// 武攻だけの鋼体では「武」（bit0 = 属性のない攻撃）は書かない（「武攻 / 武・風」→「武攻：風」）。武だけなら「無属性」、武だけ外れていれば「無属性以外」
+function armorElemOf(k, e) {
+  if ((k & 0x60) === 0x40) e |= 1;   // 晶術だけの鋼体は 武 のビットを立てたものとして読む（武属性の晶術はないので。2026-11-25 ユーザー指定）
+  const s = armorElem(e);
+  if ((k & 0x60) !== 0x20) return s;
+  if (s === "武") return "無属性";
+  if (s === "武以外") return "無属性以外";
+  return s.startsWith("武・") ? s.slice(2) : s;
+}
+// 「5 (晶術 の全属性)」のように助詞でつなぐ（2026-11-25 ユーザー指定。前は「5 (晶術：全属性)」）
+const armorStr = (n, k, e) => `${n} (${armorKind(k)} の${armorElemOf(k, e)})`;
+// 命令 30 の引数（hex 6 文字: 回数・種類・属性）→ 文字。回数 0 は鋼体を消す（「解除」）
+function armorText(hex) {
+  const n = parseInt(hex.slice(0, 2), 16) & 0x2F, k = parseInt(hex.slice(2, 4), 16), e = parseInt(hex.slice(4, 6), 16);
+  return n ? armorStr(n, k, e) : "解除";
+}
+// ボス専用の処理（FPB 8946・8947・8945）が付ける鋼体。棒立ち鋼体がない敵だけなので「鋼体」の欄はこちらを出す（notes/モンスターデータ.md）
+const BOSS_ARMOR = {
+  35: m => m.part === 1 ? "" : `詠唱中 ${armorStr(curDiff() + 3, 0x60, 0x7F)}`,   // エルレイン（2 戦目だけ）: 詠唱中は 難易度の値 + 3（選んだ難易度で計算。0x607F）
+  1: () => `飛翔中 ${armorStr(4, 0x20, 0x7F)}`,                // フォルトゥナ
+  48: () => `HP75%未満・SP50超 ${armorStr(1, 0x40, 0x7F)}`,    // ガープ（当たって 0 になってもすぐ 1 に戻る）
+};
+// 一覧の「棒立ち鋼体」の列で、条件を外して出すボス（2026-11-28 ユーザー指定）。v = 表の文字（列ラベルと同じ色）、tip = ホバー
+// SP の減り方は未調査（ユーザー指定の文言は「鋼体適用1回ごとにSPxx減少」。量が分かったら書き換える）
+const LIST_ARMOR = {
+  48: {v: armorStr(1, 0x40, 0x7F), tip: "・HP75%未満・SP50超 のとき限定。\n\n間隔を3f以上開けずに多段ヒットする晶術を当てると仰け反る。\n例：デルタレイ、プリズムフラッシャ、インブレイスエンド"},
+};
+const standArmor = m => { const n = m.armor?.stand ?? 0; return n ? armorStr(n, 0x20, 0x7F) : ""; };
+// 攻撃行動一覧の「行動付属鋼体」に、ボス専用の処理が付ける行動の鋼体も出す（2026-11-25 ユーザー指定）。黄色（c-yellow）、マウスを乗せると補足
+// エルレイン: 晶術（種別 1）の詠唱中に 難易度の値 + 3（FPB 8946 の 0x3022C4。1 戦目（[0x1BADDC] = 57）では付かない）
+const BOSS_ACT_ARMOR = {
+  35: (spell, m) => spell && m.part !== 1 ? armorStr(curDiff() + 3, 0x60, 0x7F) : "",
+};
+const BOSS_ARMOR_TIP = "エルレイン2の詠唱付属の鋼体だけは『そのボス特有の、詠唱開始時に鋼体を得る処理』として設定されているようで、通常の行動付属鋼体とパラメータの置き場所が違う模様。\n戦い方への影響はないので、色だけ黄色にして、通常の行動付属鋼体と同様に表記で表に記載。";
+
+// 状態異常耐性（シートは 16 進のビット）。表記はモンスター図鑑の 1 文字の略
+const AILMENT = [[0x01, "毒"], [0x02, "衰"], [0x04, "麻"], [0x08, "凍"], [0x10, "鈍"], [0x20, "時"]];
+const hexv = v => parseInt(v, 16);
+const race = v => RACE[hexv(v)] ?? { unknown: `?（${v}）` };
+const ailment = v => {
+  const n = hexv(v);
+  if (n === 0) return "なし";
+  const s = AILMENT.filter(([b]) => n & b).map(([, t]) => t).join("・");
+  return n & ~0x3F ? { unknown: `${s}・?（${v}）` } : s;
+};
+
+// 武耐性（敵データ +0x42）は、シートの値が 16 進の文字（00・1E・FC）なので符号付き 1 バイトとして読む（2026-11-25。前は 10 進で読んで ガープ 1E が NaN%）
+// パラメータの表示。1 つの配列が 1 列。行は [表示名, 値を出す関数, 文字色の class]、null は空行
+const f = (label, group, conv) => m => { const v = val(m, label, group); return isEmpty(v) || !conv ? v : conv(v); };
+// ①長停止・③短停止の長さ（notes/敵の行動インターバル.md「計算式」。0x2DA800・0x2DB748）。難易度はパターン一覧の「難易度指定」に合わせる
+// ①: (基本値 + rand()%幅 − 幅/2) × 難易度の倍率（EASY 10/8、それ以外 (9−難易度)/8）、その敵自身が SB 中ならさらに半分、最低 2
+// ③: (+0x12 + rand()%n − n/2、n = +0x12/8) × (9−難易度)/8（EASY も 9/8）。SB では変わらない。晶術（種類 1）の +0x12 は詠唱時間なので出さない
+const curDiff = () => Number($("pdiff").value);
+const range = v => `${Math.min(...v)}～${Math.max(...v)}`;
+// 一覧の 長停止(最短)・長停止(最長)。k = 0 最短、1 最長（SB 中ではない値）
+const waitEnd = (m, k) => { const r = wait1(m, false); return r ? `${r.split("～")[k]}F` : ""; };   // 「15F」（2026-11-28 ユーザー指定）
+function wait1(m, sb) {
+  const b = Number(val(m, "①長停止：基本値")), w = Number(val(m, "①長停止：乱数幅")), d = curDiff();
+  if (isEmpty(val(m, "①長停止：基本値")) || isNaN(b)) return "";
+  const v = [];
+  for (let r = 0; r < Math.max(w, 1); r++) {
+    let t = b + (w ? r - (w >> 1) : 0);
+    t = Math.trunc(d === 0 ? t * 10 / 8 : t * (9 - d) / 8);
+    if (sb) t = Math.trunc(t / 2);
+    v.push(Math.max(t, 2));
+  }
+  return range(v);
+}
+function wait3(a12) {
+  const n = a12 >> 3, d = curDiff(), v = [];
+  for (let r = 0; r < Math.max(n, 1); r++) v.push(Math.trunc((a12 + (n ? r - (n >> 1) : 0)) * (9 - d) / 8));
+  return range(v);
+}
+// 難易度による能力の補正（0x151298。敵を読み込むとき 0x1F3D60 + 難易度×6 の表 ÷10 をかけ、切り捨て。Lv は 255 で頭打ち）。
+// 表の値は EASY～UNKNOWN の順（notes/モンスターデータ.md「難易度による敵の能力の補正」）。[0x1CEE08+0x170] が 0 でないときの追加の補正（0x151380～）は未読なので入れていない
+const DIFF_STAT = {Lv: [8, 10, 10, 12, 13, 16], HP: [9, 10, 10, 12, 15, 20], 攻撃: [7, 10, 12, 14, 17, 25],
+  知性: [7, 10, 12, 13, 16, 20], 命中: [8, 10, 11, 13, 16, 20], 回避: [9, 10, 10, 12, 13, 16]};
+const byDiff = k => v => { const x = Math.trunc(Number(v) * DIFF_STAT[k][curDiff()] / 10); return String(k === "Lv" ? Math.min(x, 255) : x); };
+const PARAMS = {
+  status: [
+    [["Lv", f("Lv", null, byDiff("Lv"))], ["HP", f("HP", null, byDiff("HP"))], ["攻撃", f("攻撃", null, byDiff("攻撃"))], ["防御", f("防御")],
+     ["知性", f("知性", null, byDiff("知性"))], ["命中", f("命中", null, byDiff("命中"))], ["回避", f("回避", null, byDiff("回避"))], ["幸運", f("幸運")]],
+    [["SP回復", f("SP回復")], ["TP回復", f("TP回復")], ["SP軽減", f("SP軽減")], ["TP軽減", f("TP軽減")],
+     ["詠唱速度", f("詠唱速度")], ["クリティカル", f("CT"), "", "クリ"], ["EXP", f("EXP")], ["ガルド", f("ガルド")]],
+  ],
+  act: [
+    [["長停止：基本値", f("①長停止：基本値"), "k-wait", "長停止(最短)", m => waitEnd(m, 0)],
+     ["長停止：乱数幅", m => { const r = wait1(m, false); return r && `${r} (幅${val(m, "①長停止：乱数幅")})`; }, "k-wait", "長停止(最長)", m => waitEnd(m, 1)],
+     ["長停止：SB中", m => wait1(m, true), "k-wait"],
+     null,
+     ["移動速度：前", f("前", "移動速度"), "c-yellow k-move", "前歩"],
+     ["移動速度：後", f("後", "移動速度"), "c-yellow k-move", "後歩"],
+     ["移動速度：走", f("走", "移動速度"), "c-yellow k-move", "走"],
+     null,
+     ["命中補正：さかのぼって見る行動の数", f("参照する履歴の数"), "c-orange k-hit", "行動参照数"],   // 2026-11-28 ユーザー指定で 参照履歴数 → さかのぼって見る行動の数
+     ["命中補正：1重複ごとの命中減少値", f("命中率の減少補正"), "c-orange k-hit", "命中補正値"],
+     null,
+     ["オートガードが解除されるSP", f("オートガード", null, v => String(100 - Number(v))), "c-cyan k-spp", "オートガードSP"],
+     ["仰け反り1hitごとのSP増減", f("仰け反り時のSP増減", null, v => Number(v) > 0 ? `+${v}` : v), "c-cyan k-spp", "仰反時SP増減"],
+     ["後歩きAの時間", m => { const t = backTime(m); return t === "" ? "" : `${t}F`; }, "k-backt", "後歩きA", m => { const t = backTime(m); return t === "" ? "" : `${t}F`; }]],   // 文字色 #ececec（k-backt。2026-11-28 ユーザー指定）。5 つ目 = 一覧の値（単位は見出しの (f)）   // ④離脱のタイマー（2026-11-26 ユーザー指定。行動パターン一覧の列から移した）
+  ],
+  // 3 つ目の k-r-xxx は、カラーピッカーの「文字色(耐性関連1・2)」で項目ごとに文字色（項目名と値）を変えるための目印（2026-11-25 ユーザー指定）
+  res: [
+    [["種族", f("種族", null, race), "k-r-race"],["地耐性", f("地耐性", null, pct), "k-r-earth"], ["水耐性", f("水耐性", null, pct), "k-r-water"],
+     ["火耐性", f("火耐性", null, pct), "k-r-fire"], ["風耐性", f("風耐性", null, pct), "k-r-wind"], ["光耐性", f("光耐性", null, pct), "k-r-light"],
+     ["闇耐性", f("闇耐性", null, pct), "k-r-dark"]],
+    [["特殊抵抗", f("状態異常耐性", null, ailment), "k-r-ail"],["防御回数", f("防御回数"), "k-r-grd"], ["防御軽減", f("軽減率"), "k-r-grdcut"],
+     ["無耐性", f("無耐性(秘奥義)", null, pct), "k-r-none"], ["武耐性", f("武耐性", null, v => pct((parseInt(v, 16) << 24) >> 24)), "k-r-phys"], ["気絶耐性", f("気絶耐性"), "k-r-stun"],
+     ["鋼体", m => BOSS_ARMOR[m.no]?.(m) || standArmor(m) || "なし", "k-r-armor", "棒立ち鋼体", m => LIST_ARMOR[m.no]?.v || BOSS_ARMOR[m.no]?.(m) || standArmor(m) || "なし"]],   // 2026-11-24: 棒立ち鋼体（AI +0x22）、ボスは専用の処理の鋼体
+  ],
+};
+
+// 基礎ステータス・耐性の欄は、行動関連パラメータの欄と同じ高さにし、行の間を均等に広げて埋める（2026-11-25 ユーザー指定で組み直し。
+// 前は空行の区切りがあり、余りの 70% だけ行の間へ足していた）。左右の列は 1 つの grid なので、行の高さがそろう
+function params(m) {
+  const el = $("params");
+  el.style.height = "";
+  el.innerHTML = kvHtml(m, "act");
+  const h = el.offsetHeight;
+  el.innerHTML = kvHtml(m, $("psel").value);
+  if ($("psel").value === "act") return;
+  el.style.height = h + "px";
+  const dl = el.querySelector("dl.kv"), rows = dl ? dl.querySelectorAll("dt.kc0").length : 0;
+  if (rows > 1) dl.style.rowGap = 3 + Math.max(0, h - dl.offsetHeight) / (rows - 1) + "px";
+}
+function kvCell(m, r, c) {
+  const [name, get, cls] = r;   // 4 つ目以降は一覧の表で使う（LIST_GROUPS）
+  let v = get(m), unk = false;
+  if (v && typeof v === "object") { unk = true; v = v.unknown; }
+  // エルレイン 1・2 で違う値（ELREIN）は黄色。1 戦目は書き換えた値、HP は終わるまでに削る量（括弧に最大 HP）
+  const ediff = m.part && ELREIN.diffStats.includes(name);
+  if (m.part === 1 && ELREIN.stat1[name]) v = ELREIN.stat1[name];
+  if (m.part === 1 && name === "HP" && !isEmpty(v)) { const mx = Number(v); v = `${mx - Math.trunc(mx * 72 / 100) + 1} (最大${mx})`; }
+  const vc = ediff ? "c-yellow k-ediff" : cls || "";
+  const tip = m.part === 1 && name === "HP" ? ` title="HP が最大 HP の 72% 未満になると戦闘が終わる（最大 HP の 28% を超えて削る）"` : "";
+  return `<dt class="kc${c} ${cls || ""}">${esc(name)}</dt><dd class="${vc} ${isEmpty(v) ? "empty" : ""} ${unk ? "unknown" : ""}"${tip}>${isEmpty(v) ? "" : esc(v)}</dd>`;
+}
+// PARAMS の列を 1 つの grid（項目名・値 × 列の数）に並べる。null は行動関連パラメータの組の間の細い間（1 列のときだけ）
+function kvHtml(m, key) {
+  const cols = PARAMS[key];
+  if (cols.length === 1) return `<dl class="kv">` + cols[0].map(r => r ? kvCell(m, r, 0) : `<div class="gap"></div>`).join("") + `</dl>`;
+  const cs = cols.map(c => c.filter(Boolean)), n = Math.max(...cs.map(c => c.length));
+  let h = `<dl class="kv" style="grid-template-columns:${cs.map(() => "auto auto").join(" ")}">`;
+  for (let i = 0; i < n; i++) cs.forEach((c, k) => { h += c[i] ? kvCell(m, c[i], k) : `<dt class="kc${k}"></dt><dd></dd>`; });
+  return h + `</dl>`;
+}
+
+// htmlCols の列は、値が組み立て済みの HTML
+// centerCols: 左右中央ぞろえにする列（class "c"）
+function table(head, rows, numCols, htmlCols, centerCols) {
+  if (!rows.length) return `<p class="muted empty">行がない</p>`;
+  const h = head.map(x => `<th>${esc(x)}</th>`).join("");
+  const b = rows.map(r => `<tr class="${r.cls || ""}">` + head.map((_, i) => {
+    const v = r[i];
+    const cls = [isEmpty(v) ? "empty" : "", numCols && numCols.includes(i) ? "n" : "", centerCols && centerCols.includes(i) ? "c" : ""].join(" ");
+    const html = htmlCols && htmlCols.includes(i);
+    return `<td class="${cls}">${isEmpty(v) ? "" : html ? v : esc(v)}</td>`;
+  }).join("") + "</tr>").join("");
+  return `<table class="f"><thead><tr>${h}</tr></thead><tbody>${b}</tbody></table>`;
+}
+
+// 行動の名前（data/action_names.csv。分かっている敵だけ）。名前があれば名前だけ、なければ番号
+// 行動の名前の文字色（2026-11-04 ユーザー指定: フォルトゥナの『飛翔』は黄色、『降下』は水色）
+const ACT_CLS = {"『飛翔』": "c-yellow k-actfly", "『降下』": "c-cyan k-actdown"};
+// FOE（場に張る効果を出す行動、m.foeActs）は紫で、攻略本の書き方「－名前－」にする（「」のせりふと名前のない「FOE（…）」はそのまま）。
+// action_names.csv の「（FOE）」は付けたままでよい（ここで外す）。2026-11-04 ユーザー指定
+// 行動名が番号のままのセルのホバー（2026-11-28 ユーザー指定の文言）
+const ACT_NONAME_TIP = ["・行動名はファミ通の攻略本の呼称で記載。", "", "・行動IDに対応した行動名がまだ分かっていないもの(攻略本の撮影をサボっているもの)は、行動IDをそのまま記載。"];
+const actLabel = (m, id) => {
+  let n = m.actNames && m.actNames[id];
+  if (!n) return `<span class="act-noname">${esc(id)}</span>`;   // 名前が分かっていない行動は番号（ホバーで説明。ACT_NONAME_TIP）
+  if ((m.foeActs || []).includes(String(id))) {
+    n = n.replace(/（FOE）$/, "");
+    if (!/^[「F]/.test(n)) n = `－${n}－`;
+    return `<span class="c-purple k-foe">${esc(n)}</span>`;
+  }
+  return ACT_CLS[n] ? `<span class="${ACT_CLS[n]}">${esc(n)}</span>` : esc(n);
+};
+
+// パターンを選ぶ優先度（0x2DA9F0～、notes/モンスターデータ.md「行動の選び方」）:
+// 1. 種類 0 以外は、条件を満たした最初のもの（パターン番号の小さい順）をすぐに選ぶ
+// 2. 当てはまらなければ種類 0 の中から、満たした条件のビットの値が最も大きいもの（同じならパターン番号の大きい方）
+// 種類 2・3・15 は選ばれない（15 は「一度だけ」を使ったあとの印でもある）
+// 種類 0 で、条件がまったく同じで番号の大きいパターンがあるものも選ばれない（没パターンと推測。フォルトゥナの P3 など）。
+// ただし「一度だけ」付きは、大きい方を使ったあとに回ってくるので外す
+// もう 1 つ: 前にある種類 0 以外のパターン Y が、HP・SP・TP・難易度・そのほかの条件のどれでも X を包むなら、X はいつも Y に先を取られる
+// （フォルトゥナの P11 ⊂ P10、P14 ⊂ P13、P16 ⊂ P15。並べ間違いと推測）。Y が一度だけ・「次のどれか」なら外す
+function deadPatterns(m) {
+  const iKind = D.patternHead.findIndex(h => h.startsWith("種類(+00)"));
+  const iCond = D.patternHead.findIndex(h => h.startsWith("条件(+04"));
+  const iArg = D.patternHead.findIndex(h => h.startsWith("引数"));
+  const dead = new Set();
+  m.patterns.forEach((r, i) => {
+    const cond = parseInt(r[iCond], 16) >>> 0, kind = Number(r[iKind]), arg = Number(r[iArg]);
+    if ([2, 3, 15].includes(kind)) return;
+    if (kind === 0 && !(cond & 0x20000000) &&
+        m.patterns.some(q => q !== r && Number(q[iKind]) === 0 && parseInt(q[iCond], 16) >>> 0 === cond && Number(q[0]) > Number(r[0]))) { dead.add(i); return; }
+    if (cond & 0x80000000) return;
+    const rb = numBox(kind, arg, cond);
+    if (m.patterns.some((q, j) => {
+      const qk = Number(q[iKind]), qc = parseInt(q[iCond], 16) >>> 0, qa = Number(q[iArg]);
+      if (!qk || [2, 3, 15].includes(qk) || (kind && j >= i) || qc & 0x20000000 || qc & 0x80000000) return false;
+      if (needDiff(qc) > needDiff(cond) || !otherSubset(qk, qa, qc, kind, arg, cond)) return false;
+      return !boxSub(rb, numBox(qk, qa, qc)).length;
+    })) dead.add(i);
+  });
+  return dead;
+}
+// パターンの難易度の条件（+04 の 0x1 = HARD 以上、0x2 = MANIA 以上、0x4 = UNKNOWN）が求める難易度の値（0 EASY～5 UNKNOWN）。条件なしは 0
+const DIFF_NAMES = ["EASY", "NORMAL", "SECOND", "HARD", "MANIA", "UNKNOWN"];
+const needDiff = cond => cond & 0x4 ? 5 : cond & 0x2 ? 4 : cond & 0x1 ? 3 : 0;
+// diff: 選んだ難易度。足りないパターンは「選ばれない」に回す
+// sp: 選んだ SP の範囲（spRanges）。その範囲で成り立たないパターンも「選ばれない」に回し、範囲は sp の中で求める
+// battle: 選んだ戦闘ID（[1BADD8]、種類 16 の引数と比べる）。−1 はどの種類 16 の引数とも違う戦闘
+function patPriority(m, diff, sp, battle = -1) {
+  const iArg = D.patternHead.findIndex(h => h.startsWith("引数"));
+  const iKind = D.patternHead.findIndex(h => h.startsWith("種類(+00)"));
+  const iCond = D.patternHead.findIndex(h => h.startsWith("条件(+04"));
+  const dead = deadPatterns(m);
+  const key = (r, i) => {
+    const kind = Number(r[iKind]), cond = parseInt(r[iCond], 16) & 0x7FFFFFFF, no = Number(r[0]);
+    if ([2, 3, 15].includes(kind) || dead.has(i) || needDiff(cond) > diff || boxEmpty(numBox(kind, Number(r[iArg]), cond, sp))) return [2, no];
+    if (kind === 16 && Number(r[iArg]) !== battle) return [2, no];
+    return kind ? [0, no] : [1, -cond, -no];
+  };
+  const order = m.patterns.map((r, i) => [key(r, i), i]).sort(([a], [b]) => {
+    for (let k = 0; k < Math.max(a.length, b.length); k++) if ((a[k] ?? 0) !== (b[k] ?? 0)) return (a[k] ?? 0) - (b[k] ?? 0);
+    return 0;
+  });
+  // 先に選ばれるパターン（優先順位が上）の HP・SP・TP の範囲を差し引いて、各パターンが実際に選ばれる範囲を求める。
+  // 差し引くのは、条件の HP・SP・TP 以外の部分（自分の状態・味方の動きなど）が X に含まれる Y だけ（Y が成り立つとき必ず X より先）。
+  // 一度だけの Y（使ったら消える）、「次のどれか 1 つ」の Y・X、すでに選ばれなくなった Y は使わない
+  const live = order.filter(([k]) => k[0] !== 2).map(([, i]) => i);
+  const boxes = new Map(), multis = new Map(), cutters = new Map(), unreachable = new Set();
+  const used = [];
+  for (const i of live) {
+    const r = m.patterns[i], cond = parseInt(r[iCond], 16) >>> 0, kind = Number(r[iKind]);
+    const cuts = [];
+    if (!(cond & 0x80000000)) {
+      let region = [numBox(kind, Number(r[iArg]), cond, sp)];
+      for (const j of used) {
+        // 種類 16（戦闘ID）は、ここに残っていれば今の戦闘で成り立つので、条件なし（種類 0）と同じに扱う
+        const q = m.patterns[j], qc = parseInt(q[iCond], 16) >>> 0, qk = Number(q[iKind]) === 16 ? 0 : Number(q[iKind]);
+        if (qc & 0x20000000 || qc & 0x80000000 || !otherSubset(qk, Number(q[iArg]), qc, kind, Number(r[iArg]), cond)) continue;
+        const qb = numBox(qk, Number(q[iArg]), qc, sp);
+        if (!region.some(b => !boxEmpty(boxAnd(b, qb)))) continue;
+        region = region.flatMap(b => boxSub(b, qb));
+        cuts.push(j);
+      }
+      cutters.set(i, cuts);
+      if (!region.length) { unreachable.add(i); continue; }
+      const one = boxSingle(region);   // 1 つの範囲で書けなければ null
+      if (one) boxes.set(i, one);
+      else if (region.length <= 3) multis.set(i, region);   // 2～3 個の範囲は「『…』 または 『…』」で書く（2026-11-04 ユーザー指定）
+    }
+    used.push(i);
+  }
+  // 前衛・後衛モード（0x8000・0x10000）の条件がないパターンでも、優先順位が上に「ほかは同じで前衛（後衛）モードだけ足したパターン」があれば、
+  // そのパターンが外れたときにしか来ないので、実質は反対のモードが条件（セージの P1。2026-11-04 ユーザー指示）→ modes に足すビット。
+  // 前衛・後衛の両方が上にあれば、どちらでも先に選ばれるので選ばれない（スケルトンの P2）。一度だけ・「次のどれか 1 つ」の上のパターンは使わない
+  const POS = 0x8000 | 0x10000, modes = new Map();
+  live.forEach((i, p) => {
+    const r = m.patterns[i], cond = parseInt(r[iCond], 16) >>> 0;
+    if (unreachable.has(i) || cond & (POS | 0x80000000)) return;
+    const twins = live.slice(0, p).filter(j => {
+      const q = m.patterns[j], qc = parseInt(q[iCond], 16) >>> 0;
+      return !unreachable.has(j) && q[iKind] === r[iKind] && q[iArg] === r[iArg] && !(qc & (0x20000000 | 0x80000000))
+        && (qc & POS) && (qc & POS) !== POS && ((qc & ~POS) >>> 0) === cond;
+    });
+    const bits = twins.reduce((s, j) => s | parseInt(m.patterns[j][iCond], 16) & POS, 0);
+    if (bits === POS) { unreachable.add(i); cutters.set(i, twins); }
+    else if (bits) modes.set(i, bits === 0x10000 ? 0x8000 : 0x10000);
+  });
+  // 同じ考えで「他の敵がいない」（0x20000）: 上に「ほかは同じで 0x20000 だけ足したパターン」があれば、実質は「他の敵が残っている」
+  // （表示だけの印 OTHERS。フォルネウスの P0）。印 0x200000（0x400）も、反対の文がある敵（state_names.csv）なら NOT_STATE
+  // （ヴェパールの P2「ハサミがもげる前」）。2026-11-04 ユーザー指示
+  // FOE（0x4000「FOEが張られていない」）も同じ: 上に 0x4000 だけ足した組があれば実質「FOEが張られている」（FOE_ON。エンジェルナイトの P2、2026-11-04 ユーザー指定）
+  for (const [bit, mark] of [[0x20000, OTHERS], [0x4000, FOE_ON], ...(m.stateNot ? [[0x400, NOT_STATE]] : [])]) live.forEach((i, p) => {
+    const r = m.patterns[i], cond = parseInt(r[iCond], 16) >>> 0;
+    if (unreachable.has(i) || cond & (bit | 0x80000000)) return;
+    const twin = live.slice(0, p).some(j => {
+      const q = m.patterns[j], qc = parseInt(q[iCond], 16) >>> 0;
+      return !unreachable.has(j) && q[iKind] === r[iKind] && q[iArg] === r[iArg] && !(qc & (0x20000000 | 0x80000000)) && qc === (cond | bit) >>> 0;
+    });
+    if (twin) modes.set(i, (modes.get(i) ?? 0) | mark);
+  });
+  const reach = live.filter(i => !unreachable.has(i));
+  const rest = order.map(([, i]) => i).filter(i => !reach.includes(i)).sort((a, b) => Number(m.patterns[a][0]) - Number(m.patterns[b][0]));
+  const rank = new Map();
+  reach.forEach((i, p) => rank.set(i, String(p + 1)));
+  rest.forEach(i => rank.set(i, "選ばれない"));
+  return { order: [...reach, ...rest], rank, dead, boxes, multis, cutters, unreachable, modes };
+}
+
+// HP・SP・TP の範囲（[下限, 下限を含む, 上限, 上限を含む]）。HP は %（0～100）、SP・TP は 0～上限なし
+const DIMS = ["hp", "sp", "tp"];
+const FULL = {hp: [0, true, 100, true], sp: [0, true, Infinity, true], tp: [0, true, Infinity, true]};
+const NUM_KINDS = [11, 12, 13, 14];
+// HP の条件は 0x10→0x20→0x40→0x80 の最初の 1 つだけ調べる（0x2DAA9C～）
+function numBox(kind, arg, cond, sp = FULL.sp) {
+  const b = {hp: [...FULL.hp], sp: [...sp], tp: [...FULL.tp]};
+  const hpBit = [0x10, 0x20, 0x40, 0x80].find(x => cond & x);
+  if (hpBit) b.hp = [0, true, HP_BIT[hpBit], false];
+  if (cond & 0x8) b.hp = ivAnd(b.hp, [100, true, 100, true]);
+  if (cond & 0x2000) b.tp = ivAnd(b.tp, [50, true, Infinity, true]);
+  if (kind === 11) b.sp = ivAnd(b.sp, [arg, true, Infinity, true]);
+  if (kind === 12) b.sp = ivAnd(b.sp, [0, true, arg, true]);
+  if (kind === 13) b.tp = ivAnd(b.tp, [arg, true, Infinity, true]);
+  if (kind === 14) b.tp = ivAnd(b.tp, [0, true, arg, true]);
+  return b;
+}
+// HP・SP・TP・難易度・一度だけ・「次のどれか」以外の条件。Y のそれが X に含まれれば、Y が成り立つ範囲では X より先に Y が選ばれる
+const OTHER_MASK = ~(0x7 | 0x8 | 0xF0 | 0x2000 | 0x20000000 | 0x80000000) >>> 0;
+function otherSubset(yk, ya, yc, xk, xa, xc) {
+  if (((yc & OTHER_MASK) & ~(xc & OTHER_MASK)) >>> 0) return false;
+  if (yk && !NUM_KINDS.includes(yk)) return yk === xk && ya === xa;
+  return true;
+}
+const ivEmpty = ([lo, lc, hi, hc]) => lo > hi || (lo === hi && !(lc && hc));
+function ivAnd(a, b) {
+  const lo = a[0] > b[0] ? [a[0], a[1]] : b[0] > a[0] ? [b[0], b[1]] : [a[0], a[1] && b[1]];
+  const hi = a[2] < b[2] ? [a[2], a[3]] : b[2] < a[2] ? [b[2], b[3]] : [a[2], a[3] && b[3]];
+  return [...lo, ...hi];
+}
+const boxAnd = (a, b) => Object.fromEntries(DIMS.map(d => [d, ivAnd(a[d], b[d])]));
+const boxEmpty = b => DIMS.some(d => ivEmpty(b[d]));
+// a から b を引いた残り（重ならない箱の並び）
+function boxSub(a, b) {
+  if (boxEmpty(boxAnd(a, b))) return [a];
+  const out = [], cur = {...a};
+  for (const d of DIMS) {
+    const lower = ivAnd(cur[d], [-Infinity, true, b[d][0], !b[d][1]]);
+    const upper = ivAnd(cur[d], [b[d][2], !b[d][3], Infinity, true]);
+    if (!ivEmpty(lower)) out.push({...cur, [d]: lower});
+    if (!ivEmpty(upper)) out.push({...cur, [d]: upper});
+    cur[d] = ivAnd(cur[d], b[d]);
+  }
+  return out;
+}
+// 残りが 1 つの箱で書けるならその箱、書けなければ null
+function boxSingle(region) {
+  if (region.length === 1) return region[0];
+  const hull = Object.fromEntries(DIMS.map(d => {
+    const lo = region.reduce((m, b) => b[d][0] < m[0] || (b[d][0] === m[0] && b[d][1]) ? [b[d][0], b[d][1]] : m, [Infinity, false]);
+    const hi = region.reduce((m, b) => b[d][2] > m[0] || (b[d][2] === m[0] && b[d][3]) ? [b[d][2], b[d][3]] : m, [-Infinity, false]);
+    return [d, [...lo, ...hi]];
+  }));
+  let left = [hull];
+  for (const b of region) left = left.flatMap(x => boxSub(x, b));
+  return left.length ? null : hull;
+}
+// SP の指定の選択肢: そのボスの SP の条件（種類 11 SP≥a・12 SP≤a）の境目で 0～100 を区切る。高い方から並べる。
+// 表記はユーザーの指定（「なし」、フォルトゥナ「SP100~55」「SP55~50」「SP50↓」）。境目を含むかは範囲の中に持つ
+function spRanges(m) {
+  const iKind = D.patternHead.findIndex(h => h.startsWith("種類(+00)")), iArg = D.patternHead.findIndex(h => h.startsWith("引数"));
+  const cuts = new Map();   // 境目 → 下の区間が境目を含むか
+  for (const r of m.patterns) {
+    const k = Number(r[iKind]), a = Number(r[iArg]);
+    if (k === 12) cuts.set(a, true); else if (k === 11 && !cuts.has(a)) cuts.set(a, false);
+  }
+  const out = [];
+  let lo = 0, lc = true;
+  for (const v of [...cuts.keys()].sort((a, b) => a - b)) { out.push([lo, lc, v, cuts.get(v)]); lo = v; lc = !cuts.get(v); }
+  out.push([lo, lc, Infinity, true]);
+  // 先頭に「なし」（SP を絞らない＝すべて表示）。SP の条件がないボスは「なし」だけ
+  if (out.length === 1) return [{iv: FULL.sp, label: "なし"}];
+  return [{iv: FULL.sp, label: "なし"}, ...out.reverse().map((iv, n, all) => ({iv,
+    label: n === 0 ? `SP100~${iv[0]}` : n === all.length - 1 ? `SP${iv[2]}↓` : `SP${iv[2]}~${iv[0]}`}))];
+}
+// 範囲を文にする。HP は「HP50%未満 ～ HP25%以上」「HP100% ～ HP50%以上」、SP・TP は「SP50超 ～ SP55以下」
+// sp: 選んだ SP の範囲。SP がその範囲のままなら SP の行は書かない
+function boxLines(b, sp = FULL.sp) {
+  const out = [];
+  const [hl, hlc, hh, hhc] = b.hp;
+  if (hl === 100 && hh === 100) out.push([0, "HP満タン"]);
+  else if (!(hl === 0 && hlc && hh === 100 && hhc)) {
+    const hiT = hh === 100 && hhc ? "HP100%" : `HP${hh}%${hhc ? "以下" : "未満"}`;
+    const loT = hl > 0 || !hlc ? `HP${hl}%${hlc ? "以上" : "超"}` : "";
+    out.push([0, loT ? `${hiT} ～ ${loT}` : hiT]);
+  }
+  for (const [d, nm] of [["sp", "SP"], ["tp", "TP"]]) {
+    if (d === "sp" && b.sp.every((v, k) => v === sp[k])) continue;
+    const [lo, lc, hi, hc] = b[d];
+    const loT = lo > 0 || !lc ? `${nm}${lo}${lc ? "以上" : "超"}` : "";
+    const hiT = hi !== Infinity ? `${nm}${hi}${hc ? "以下" : "未満"}` : "";
+    if (loT || hiT) out.push([1, loT && hiT ? `${loT} ～ ${hiT}` : loT || hiT]);
+  }
+  return out;
+}
+
+// 条件を平易な文にする（種類＋引数 と 条件のビット +04 から作る。notes/モンスターデータ.md「行動の選び方」）
+// HP の判定は「現在 HP < 最大 HP × 3/4」など（0x2DAA9C～、未満）。SP・TP の種類 11～14 は「以上・以下」
+// モーション 22 はアイテム使用（0x2D0E20 で +0x278 の先 +0x1C にアイテムがあると 22 にする。notes/アイテム硬直.md）
+// 条件 0x80000: ターゲットの X > [0x2FA0CE]（0x2E1318: 味方の X 最大 < 敵の X 最小ならその中間、でなければ敵の X 最小）。
+//   ターゲットは味方なので、中間のときは成り立たない → 「ターゲットの X > 先頭の敵の X」と同じ（敵が 1 体なら自分の背後）。
+//   文言はユーザーの指定（使うのは単独で出るバルバトス2 とマグナディエスだけ）
+// モーション 10 は武器攻撃（攻略本のハルファス「武器攻撃に反応して使用」とユーザーの確認、2026-11-03）
+// 戦闘ID（[1BADD8] = 敵の編成の番号。モンスターデータ.md）の分かっている名前
+const BATTLE_NAME = {16: "ダンタリオン戦", 30: "NewGame直後のイベント戦闘", 460: "中層単騎"};   // 30・460 はユーザー指定（2026-11-04、オウルベア・デッドジェネラル）
+// 晶術の番号（行動 +0x10・種類 10 の引数。敵と味方で同じ番号）→ 名前。攻略本の TP・詠唱時間で決めたもの（notes/モンスターデータ.md「敵の晶術番号」）。
+// 15 リザレクションはマグナディウエスの攻略本「リザレクションの反撃で使用」= P2（2026-11-04 ユーザー指定）
+const SPELL_NAME = {1: "ヴォルカニッククレイ", 6: "ネガティブゲイト", 7: "スラストファング", 8: "バーンストライク", 9: "プリズムフラッシャ",
+  10: "ヴォルテックヒート", 14: "エアプレッシャー", 15: "リザレクション", 16: "スプラッシュ", 18: "イービルスフィア", 19: "エンシェントノヴァ",
+  20: "クラッシュガスト", 21: "シャイニングスピア", 24: "フィアフルストーム", 25: "インブレイスエンド", 26: "グランヴァニッシュ", 27: "ディバインセイバー",
+  28: "エクセキューション", 52: "クレイジーコメット", 56: "ラスト・ヴァニッシャー", 103: "フレイムドライブ", 104: "ストーンザッパー",
+  105: "ウィンドスラッシュ", 106: "シャドウエッジ", 107: "アクアスパイク", 108: "デルタレイ",
+  109: "ヒール", 110: "キュア"};   // 109 はユーザーの見立て（2026-11-04）。15 がリザレクション（マグナディウエスの攻略本）なので、110 はキュア（2026-11-04 ユーザー指定）
+const KIND_TEXT = {
+  // 1 前に歩く・7 走る は記録済みの .bin の速さから推定（notes/モンスターデータ.md「味方のモーション」）
+  1: a => a === 14 ? "『詠唱中』のキャラクターがいる" : a === 15 ? "『晶術発動モーション』のキャラクターが居る" : a === 10 ? "『攻撃モーション』中の味方がいる" : a === 22 ? "『アイテム使用硬直』中の味方がいる"
+    : a === 12 ? "『仰け反り中』『ダウン中』『気絶中』のいずれかの味方がいる"   // モーション 12 は被弾で動けない状態（仰け反り・ダウン・気絶。2026-11-04 コードで確認）
+    // 1・7 の文言は 2026-11-04 ユーザー指定（前は「前に歩いている味方がいる」「走っている味方がいる」）
+    // 2・3 も 2026-11-04 ユーザー指定（モーション 2 = 後ろ歩き、3 = ガード）
+    : a === 1 ? "前歩きしているキャラが居る" : a === 7 ? "ダッシュしているキャラが居る"
+    : a === 2 ? "後歩き をしているキャラがいる" : a === 3 ? "『ガードモーション』のキャラがいる"
+    : a === 6 ? "『ジャンプ』中のキャラクターを認識" : a === 4 ? "『バックステップ』中のキャラクターがいる"   // 6・4 はユーザーの見立て（2026-11-05、リムル。4 = ガード中の後ろ入力・受け身の成功）
+    : `モーション ${a} の味方がいる`,
+  4: a => `自分の +0x244 が ${a}`, 5: () => "攻撃を受けている最中のキャラがいる",
+  6: a => `先頭の敵との距離が ${a} 未満`, 7: a => `先頭の敵との距離が ${a} より遠い`,
+  // ターゲットとの距離は「> 256」（黄）「< 256」（水色）の形（2026-11-04 ユーザー指定。色は lineCls）
+  // 2026-11-04 ユーザー指定で「(近) xxx < ターゲットとの距離」「(遠) xxx > ターゲットとの距離」の形に（種類 8 = 距離が引数より近い、9 = 遠い。0x2DA9xx）
+  8: a => `(近) ${a} > ターゲットとの距離`, 9: a => `(遠) ${a} < ターゲットとの距離`,   // 不等号は意味どおりに直した（2026-11-04 ユーザー了承）
+  10: a => `${SPELL_NAME[a] ?? `晶術 ${a}`} を詠唱中の味方がいる`,
+  11: a => `SP${a}以上`, 12: a => `SP${a}以下`, 13: a => `TP${a}以上`, 14: a => `TP${a}以下`,
+  // 「戦闘ID16 (=ダンタリオン戦)」（2026-11-04 ユーザー指定）
+  16: a => `戦闘ID${a}${BATTLE_NAME[a] ? ` (=${BATTLE_NAME[a]})` : ""}`, 17: a => `仲間の敵の値が ${a}`,
+};
+// 表示だけの印: 「他の敵がいない」のパターンが上にあって実質「他の敵が残っている」行（patPriority の modes。ゲームの条件のビットではない）
+const OTHERS = 0x40000000, NOT_STATE = 0x10000000, FOE_ON = 0x08000000;   // FOE_ON は「FOEが張られている」（データにこのビットの条件はない）
+// NOT_STATE は「印 0x200000 が立っていない」（文は stateNot）
+// [ビット, 文, 並びの組]。組: 0 自分の HP、1 自分の SP・TP、2 自分の状態（印 0x200000。2026-11-04 に味方・ターゲットより前へ、ユーザー指定）、3 味方・ターゲット、5 そのほか（難易度など）
+const COND_TEXT = [
+  [0x1, "難易度HARD以上", 5], [0x2, "難易度MANIA以上", 5], [0x4, "難易度UNKNOWN", 5],
+  [0x8, "HP満タン", 0], [0x10, "HP75%未満", 0], [0x20, "HP50%未満", 0], [0x40, "HP25%未満", 0], [0x80, "HP5%未満", 0],
+  [0x100, "ターゲットのHP50%以上", 3], [0x200, "ターゲットのHP25%未満", 3], [0x400, null, 2],
+  [0x800, "ターゲットのSP50未満", 3], [0x1000, "ターゲットのSP20未満", 3], [0x2000, "TP50以上", 1],
+  [0x4000, "FOEが張られていない", 5], [FOE_ON, "FOEが張られている", 5], [0x8000, "前衛モードである", 5], [0x10000, "後衛モードである", 5],
+  [0x20000, "他の敵が居ない", 5], [OTHERS, "他の敵が居る", 5], [NOT_STATE, null, 2], [0x40000, "イベントボイスON 且つ 最後まで再生済み", 5], [0x80000, "自身の背後 にキャラクターが居る", 3],
+];
+const KIND_GROUP = {11: 1, 12: 1, 13: 1, 14: 1, 1: 3, 5: 3, 6: 3, 7: 3, 8: 3, 9: 3, 10: 3};
+// 条件を 1 行に 1 つずつ並べる（「かつ」でつながない）。並びは 自分の HP → SP・TP → 一度だけ → 味方・ターゲット → 自分の状態 → そのほか
+// 「一度だけ」は行にせず、表で先頭に <一度だけ> を付ける。ほかに難易度しか条件がなければ、最初の行動になるので「開幕1回の確定行動」の行を足す
+// box: 優先順位が上のパターンを差し引いた HP・SP・TP の範囲（patPriority）。あれば HP・SP・TP の行はその範囲で書く
+// notes: 範囲で書けないときの添え書き（「（SP50以下なら優先順位 5 が先）」など）。最後に足す
+const HP_BIT = {0x10: 75, 0x20: 50, 0x40: 25, 0x80: 5};
+const NUM_BITS = 0x8 | 0xF0 | 0x2000;
+function condLines(m, kind, arg, cond, box, notes = [], sp = FULL.sp) {
+  if ([2, 3, 15].includes(kind)) return ["（選ばれない）"];
+  const items = [];
+  if (kind && !(box && NUM_KINDS.includes(kind))) items.push([KIND_GROUP[kind] ?? 5, KIND_TEXT[kind] ? KIND_TEXT[kind](arg) : `種類 ${kind}（引数 ${arg}）`]);
+  for (const [b, t, g] of COND_TEXT) if (cond & b && !(box && b & NUM_BITS))
+    items.push([g, t ?? (b === NOT_STATE ? m.stateNot : m.stateText || (m.stateName ? `自身が『${m.stateName}』状態である` : "自身に印 0x200000 が立っている"))]);
+  // 開幕1回の確定行動: 一度だけで、元の条件が難易度などの組 5 だけ（範囲の行を足す前に判定する）
+  const opening = cond & 0x20000000 && !(cond & NUM_BITS) && !NUM_KINDS.includes(kind) && items.every(([g]) => g === 5);
+  if (box && box.multi) {
+    // 範囲が 2～3 個に分かれるとき: 『HP50%以上 で SP50超』 または 『HP50%未満 で SP55超』 (=4にも5にもならない)（2026-11-04・05 ユーザー指定）
+    // 優先順位が 1 つなら「4にならない」、2 つ以上なら「4にも5にもならない」
+    const notNote = n => { const a = String(n).split(","); return a.length > 1 ? a.map(x => `${x}にも`).join("") + "ならない" : `${a[0]}にならない`; };
+    const short = t => t.replace(/^HP100% ～ /, "");
+    const parts = box.multi.map(b => boxLines(b, sp).map(([, t]) => short(t)).join(" で ")).filter(Boolean);
+    // 前の「（～なら優先順位 k が先）」と同じく最後の行に。開幕1回の確定行動では書かない（前の書き方でも消していた）
+    if (parts.length && !opening) items.push([9, parts.map(x => `『${x}』`).join(" または ") + (box.note ? ` (=${notNote(box.note)})` : "")]);
+  } else if (box) {
+    const bl = boxLines(box, sp);
+    // 自分の SP の条件（種類 11・12）は、範囲が SP の指定と同じでも元の文で残す
+    if ([11, 12].includes(kind) && !bl.some(([, t]) => t.startsWith("SP"))) bl.push([1, KIND_TEXT[kind](arg)]);
+    items.push(...bl);
+  }
+  const known = COND_TEXT.reduce((s, [b]) => s | b, 0x20000000 | 0x80000000);
+  if ((cond & ~known) >>> 0) items.push([5, `不明な条件 ${((cond & ~known) >>> 0).toString(16)}`]);
+  items.sort((a, b) => a[0] - b[0]);   // 同じ組の中は表の順のまま（sort は安定）
+  const lines = items.map(([, t]) => t);
+  if (cond & 0x80000000 && lines.length > 1) lines.unshift("次のどれか 1 つ:");
+  if (opening) { lines.unshift("(開幕1回の確定行動)"); notes = []; }   // 「(…)」の形はユーザー指定（2026-11-04）
+  return [...(lines.length ? lines : ["なし (基本パターン)"]), ...notes];
+}
+
+// 行動パターンの表: 行動番号と重みを 1 行に 1 つずつ並べ、行動番号は名前にする。先頭に「優先」の列
+// 「種類の意味」「条件の意味」の 2 列は、平易な文の「条件」1 列にまとめる
+// 攻撃に入る距離（行動 +0x02 上限・+0x04 下限、単位はゲーム内の距離 ÷ 16）。②接敵でこの範囲に入ると攻撃・詠唱へ進む（0x2DB4D8）
+// 上限が 0 なら距離を見ない
+function actDist(m, id) {
+  const iHi = D.actionHead.findIndex(h => h.startsWith("距離 上限")), iLo = D.actionHead.findIndex(h => h.startsWith("距離 下限"));
+  const a = m.actions.find(r => String(r[0]) === String(id));
+  if (!a) return "";
+  return Number(a[iHi]) ? `${a[iLo]}～${a[iHi]}` : "制限なし";
+}
+// 消費 TP（行動 +0x13）。行動を始めるとこの分 TP が減り、TP が足りない行動は飛ばす（notes/モンスターデータ.md）
+// 行動後の後退（④離脱。notes/敵の行動インターバル.md）。行動のフラグ +0x08 で決まる:
+//  0x800（晶術以外）: ④を飛ばしてすぐ①長停止（0x2DBC74。晶術の終わり 0x2DBC00 は見ないので晶術には効かない）
+//  0x10・0x20: 初期位置（+0x252）より前に出ていれば、そこまで後退するあいだ④が終わらない（0x2DBD98。0x20 は走って戻ると推測）
+//  0x10000: ふだんの④に加えて、背後に回られるとバックステップ（0x2DBE20。サブノック・ブエル・プロトタイプ）
+//  それ以外: X < 2688 なら後ろ歩き、右端付近（X ≥ 2688）ならその場（0x2DBEF4）
+function actBack(m, id) {
+  const iF = D.actionHead.findIndex(h => h.startsWith("フラグ(+08"));
+  const iK = D.actionHead.findIndex(h => h.startsWith("種類(+06"));
+  const a = m.actions.find(r => String(r[0]) === String(id));
+  if (!a) return {t: "", c: "", h: ""};
+  const f = parseInt(a[iF], 16) >>> 0, spell = Number(a[iK]) === 1;
+  // 表には記号だけ出す。説明はセルにマウスを乗せたときの大きな窓（BACK_LEGEND、showBackTip）。色は B だけオレンジ（2026-11-04、ユーザー指定）
+  // k は凡例の項目。文言の \n は表で改行する（ほかの列は actLines の行数に合わせて空行を足す）
+  // 表記は 2026-11-26 ユーザー指定で 後歩きA（前 A）・後歩きB（前 C）・ダッシュB（前 C (ダッシュ)）・後退しない（前 B）。
+  // C（0x10）が左向きのままの後ろ歩きなのは 2026-11-26 のステート（コボルト）で確認（notes/敵の行動インターバル.md）
+  if (f & 0x800 && !spell) return {t: "後退しない", c: "c-orange k-backb", k: "後退しない"};
+  if (f & 0x20) return {t: "ダッシュB", c: "c-cyan k-backwb", k: "ダッシュB"};   // 後歩きB と同じ水色（2026-11-27 ユーザー指定）
+  if (f & 0x10) return {t: "後歩きB", c: "c-cyan k-backwb", k: "後歩きB"};   // 水色（2026-11-26 ユーザー指定）
+  // 0x40: 攻撃のあと段階 11（0x2DB7D0）で初期位置 +0x252 へワープし、段階 12 → 0（④なし）。フォルトゥナのワープ系（行動 1・2・5）だけ
+  if (f & 0x40) return {t: "ワープ", c: "c-int k-backw", k: "ワープ"};   // ピンク（2026-11-20 ユーザー指定、前はオレンジ）
+  if (f & 0x10000) return {t: "後歩きA or バクステ", c: "c-yellow k-backbs", k: "後歩きA or バクステ"};   // 黄色（2026-11-27 ユーザー指定）   // 2026-11-26 ユーザー指定（前は「バクステ」）
+  return {t: "後歩きA", c: "", k: "後歩きA"};
+}
+// 後歩きAの時間（④離脱のタイマー、0x2DBC90）= (200 − SP回復) × 30 ÷ 100 を 8～30 に収めたもの。敵ごと（行動ごとではない）。
+// SP回復 は +0x194（モンスターデータ +0x28。2026-11-26 のステートでコボルトの +0x194 = 21 = データの SP回復 と一致）。スピリッツブラスター中は 8。
+// 後退しない・ワープは④がないので「ー」（2026-11-26 ユーザー指定の列）
+const backTime = m => { const v = Number(val(m, "SP回復")); return isNaN(v) ? "" : Math.max(8, Math.min(30, Math.trunc((200 - v) * 30 / 100))); };
+// 行動のフラグ 0x20000（行動後に定位置を交換。notes/敵の行動インターバル.md 0x2DBD4C）
+const actSwap = (m, id) => {
+  const iF = D.actionHead.findIndex(h => h.startsWith("フラグ(+08"));
+  const a = m.actions.find(r => String(r[0]) === String(id));
+  return !!a && (parseInt(a[iF], 16) & 0x20000) !== 0;
+};
+// 「行動後の後退」の凡例。後歩きA・後歩きB・後退しない はいつも出し、ほかはそのセルにあるときだけ足す（文言は 2026-11-26 ユーザー案。
+// 後歩きB の括弧内はコードの読みに合わせて直した: 着いたあとは普通の④（画面の左側なら後ろ歩きを続ける）、時間内に着かなければ④が延びる）
+const BACK_LEGEND = [   // 文言は 2026-11-27 ユーザー指定。3 つ目は項目名の色（表の文字と同じクラス）
+  ["後歩きA", "敵ごとの後歩きAの時間だけ後ろ歩き。\n(画面右側の約30%以内なら棒立ち。いずれにしても④の時間は一緒)"],
+  ["後歩きB", "定位置に着くまで後ろ歩き。\n → 定位置に着いたら、残りの時間は後歩きAと同じ動き。\n → 定位置に着くまで、後歩きAよりも長く時間がかかれば、定位置に着くまで④が延びる", "c-cyan k-backwb"],
+  ["ダッシュB", "定位置までダッシュ（ヴェパールの水鉄砲だけ）\n(時間の扱いは後歩きBと同じ)", "c-cyan k-backwb"],
+  ["後退しない", "後退しない\n → 内部的にも④の前半部分が省略され、周期が短くなる", "c-orange k-backb"],
+  ["後歩きA or バクステ", "基本的には後歩きA を行う\n → 右側への進行経路上に味方がいるときだけバックステップで右に回り込む", "c-yellow k-backbs"],
+  ["ワープ", "行動後に右端へとワープ\n → -フォルトゥナ- だけ。④は丸ごと省略される。", "c-int k-backw"],
+  ["定位置交換", "行動後に定位置を交換\n※定位置 = 戦闘開始時点の初期位置 (敵ごとの値)\n → 後歩きB / ダッシュB / ワープ の目的地となる。\n → 定位置交換の行動の後、背後にいる別の敵とこの値を交換してから、後退を行う。\n → ドーマウスなどの走って逃げまわる系の敵の動作調整用の仕様と思われる。", "c-purple k-fswap"],
+];
+// 条件 0x8000・0x10000（位置の条件、0x2DAC24。敵の並びの表 0x2FD180 は行動できる敵を X の小さい順＝味方に近い順に並べたもの）。
+// 0x10000 = 表で自分のすぐ前の敵の X > ターゲットの X（後衛）、0x8000 = その逆（前衛）。文言と説明はユーザーの指定（2026-11-04）
+const MODE_LEGEND = [
+  ["前衛モード", "自身が最前衛である、またはターゲットが自身の目の前まで入り込んできている。"],
+  ["後衛モード", "自身の前方に同陣営のキャラクターが居る。(＝ターゲットが目前まで入り込んで来ていない。)"],   // 2026-11-28 ユーザー指定の文言
+];
+// 行動の周期 ①～④ の説明（2026-11-28 ユーザー指定）。marks = {番号: 注記}。注記が文字ならその行を k-cyc（#aef8a1）で、[文字, ""] なら色なしで「 ⇦ 注記」を足す
+const CYC_STEPS = ["接敵(①)", "短停止(②)", "攻撃行動本体(③)", "離脱 & 長停止(④)"];
+// 行動付属鋼体のホバー（2026-11-28 ユーザー指定の文言。③の行だけ k-cyc の色）
+const HIT_F_TIP = "発生F = 全体Fの何フレーム目に最初の攻撃判定が出るかを示す数値。\nあくまで密着、最速で着弾する場合の目安。";
+const ARMOR_CYC_TIP = [
+  [["接敵(①) ⇦ ", "", "棒立ち鋼体", "k-astand"]], [["短停止(②) ⇦ ", "", "棒立ち鋼体", "k-astand"]], [["攻撃行動本体(③) ⇦ ", "", "行動付属鋼体", "k-aact"]],
+  "離脱(④-a) ⇦ 鋼体なし", [["長停止(④-b) ⇦ ", "", "棒立ち鋼体", "k-astand"]], "",
+  "D2の敵は、攻撃1周期ごとに上記のように鋼体を張り替え続ける。",
+  [["・③の1f目に毎周期、", "", "行動付属鋼体", "k-aact", "が新調される", ""]], "・④-aの1f目に毎周期、必ず鋼体なしになる", [["・④-bの1f目に毎周期、", "", "棒立ち鋼体", "k-astand", "が新調される", ""]]];
+const cycTip = marks => CYC_STEPS.map((t, i) => {
+  const m = marks[i + 1];
+  if (m == null) return t;
+  const [txt, cls] = Array.isArray(m) ? m : [m, "k-cyc"];
+  return [[`${t} ⇦ ${txt}`, cls]];
+});
+function showBackTip(td, ev) {
+  const has = new Set([...td.querySelectorAll("[data-k]")].map(e => e.dataset.k));
+  showTip(td, BACK_LEGEND   /* 2026-11-26 ユーザー指定で常に全項目（前はその敵が持つものだけ）。has は使わない */);
+}
+// 「条件」のセルに前衛・後衛モードの行があれば、その説明の窓を出す
+function showModeTip(td) {
+  const items = MODE_LEGEND.filter(([k]) => td.textContent.includes(k));
+  if (!items.length) return false;
+  showTip(td, items);
+  return true;
+}
+function showTip(td, items, note, gap) {
+  let tip = $("backtip");
+  if (!tip) { tip = document.createElement("div"); tip.id = "backtip"; document.body.appendChild(tip); }
+  // items の 3 つ目は見出しの文字の色のクラス（タゲ選択で使う）。note は最後に足す 1 行
+  tip.innerHTML = items.map(([k, v, c]) => `<div><b${c ? ` class="${c}"` : ""}>${esc(k)}</b> = ${esc(v).replace(/\n/g, "<br>")}</div>`).join("")
+    + (gap && note ? `<div class="tipgap"></div>` : "")
+    + [].concat(note ?? []).map(t => t === "" ? `<div class="tipgap"></div>` : `<div>${Array.isArray(t) ? t.map(seg => seg.reduce((h, x, k) => k % 2 ? h : h + (seg[k + 1] ? `<span class="${seg[k + 1]}">${esc(x)}</span>` : esc(x)), "")).join("<br>") : esc(t).replace(/\n/g, "<br>")}</div>`).join("");   // note は 1 行の文字列か、その配列（\n で改行）
+  tip.hidden = false;
+  const r = td.getBoundingClientRect();
+  tip.style.left = Math.max(8, Math.min(r.left, document.documentElement.clientWidth - tip.offsetWidth - 8)) + "px";
+  tip.style.top = (r.bottom + 4 + tip.offsetHeight > document.documentElement.clientHeight ? r.top - tip.offsetHeight - 4 : r.bottom + 4) + "px";
+}
+const actLines = (m, id) => (actBack(m, id).t || "").split("\n").length;
+// タゲ選択（行動 +0x0E。0x2DB360 で 0～6 の表 0x300FE0 に分岐。notes/敵の行動インターバル.md）。ひとまず番号のまま出す（2026-11-04 ユーザー指示）
+function actTgt(m, id) {
+  const i = D.actionHead.indexOf("+0E");
+  const a = m.actions.find(r => String(r[0]) === String(id));
+  return a ? String(a[i]) : "";
+}
+// タゲ選択の表示（文言・色・説明はユーザーの指定、2026-11-04。2026-11-25 説明に「を狙う」を足した）。[表の文字, 色のクラス, 説明]。5 はコードでは 1 と同じ（0x2DB4B0）
+const TGT_LEGEND = [
+  ["ー", "", "ターゲット変動なし"],   // 「無」→「ー」（2026-11-04 ユーザー指定）
+  ["近距離", "c-orange k-tnear", "最も近くの相手を狙う"],   // 2026-11-26 ユーザー指定で 近 → 近距離   // 近 はオレンジ（2026-11-04 ユーザー指定）
+  ["遠距離", "c-cyan k-tfar", "最も遠くの相手を狙う"],   // 2026-11-26 ユーザー指定で 遠 → 遠距離   // 遠 と 低HP の色は 2026-11-04 ユーザー指定で入れ替え
+  ["低HP", "c-far k-tlow", "HPが最も低い相手を狙う (割合ではなく値)"],
+  ["高HP", "c-green k-thigh", "HPが最も高い相手を狙う (割合ではなく値)"],   // 緑は HPxx未満 の行と同じ（2026-11-04 ユーザー指定）
+  ["近距離", "c-orange k-tnear", "最も近くの相手を狙う (オセのアクアスパイク、1と同じ。)"],   // 5。窓には出さない（2026-11-05 ユーザー指定）
+  ["詠唱中", "c-yellow k-tcast", "詠唱中の相手を狙う (居なければ、最も近くの相手)"],   // 2026-11-25 ユーザー指定で 詠 → 詠唱中
+];
+// 2 行目から: 同じ値の相手が複数いるとき（2026-11-05 ユーザー了承。0x2D9800・0x2C99D0、notes/敵の行動インターバル.md）
+// 各要素は 1 つの段落。[文, 色のクラス] の配列なら 1 行ずつ色を付ける（2026-11-05 ユーザー指定の文言。詠 の行だけ前衛モードと同じ色 c-fb）
+// 1 つ目は「(詠唱中≠詠唱カウンター)」の部分だけ赤（詠 の注釈と同じ c-fb）。注記どうしの間も 1 行空ける（2026-11-05 ユーザー指定）
+const TGT_NOTE = [[["※これらのタゲ変のタイミングはすべて行動開始の寸前。", "", "(詠唱中≠詠唱カウンター)", "c-fb"]], "",
+  [["※優先対象がいないとき もしくは候補が複数いるとき", ""],
+   ["・近距離: 距離が全く同じなら隊列番号が後のキャラ", ""],
+   ["・遠距離: 距離が全く同じなら隊列番号が前のキャラ", ""],
+   ["・低HP/高HP: HPが同じなら自身に近い方、距離も同じなら隊列番号が前のキャラ", ""],
+   ["・詠唱中: 隊列番号が後のキャラ", "c-fb"]]];
+function tgtHtml(m, id) {
+  const v = actTgt(m, id), e = TGT_LEGEND[Number(v)];
+  if (v === "" || !e) return esc(v);
+  return e[1] ? `<span class="${e[1]}">${esc(e[0])}</span>` : esc(e[0]);
+}
+// タゲ選択のセルにマウスを乗せたときの窓: 7 つの説明と注記（どのセルでも同じ）
+function showTgtTip(td) {
+  // 5（1 と同じ「近」）は出さない。説明と注記の間は 1 行空ける（2026-11-05 ユーザー指定）
+  showTip(td, TGT_LEGEND.filter((_, i) => i !== 5).map(([k, c, v]) => [k, v, c]), TGT_NOTE, true);
+}
+function actTp(m, id) {
+  const iTp = D.actionHead.findIndex(h => h.startsWith("必要TP"));
+  const a = m.actions.find(r => String(r[0]) === String(id));
+  return a ? String(a[iTp]) : "";
+}
+
+function patTable(m) {
+  const H = D.patternHead, at = p => H.findIndex(h => h.startsWith(p));
+  const iAct = at("行動番号"), iW = at("重み"), iKind = at("種類(+00)"), iArg = at("引数"), iCond = at("条件(+04");
+  // 種類(+00)・引数(+02) は「条件」の文に入っているので出さない（+00 などは 1 パターン 0x1C バイトの中の位置）
+  const iInt = at("割り込み");
+  // 条件(+04 hex) も「条件」の文に入っているので出さない
+  const drop = [at("種類の意味"), at("条件の意味"), iKind, iArg, iCond];
+  const keep = H.map((_, i) => i).filter(i => i > 0 && !drop.includes(i));
+  const name = i => i === iAct ? "行動" : i === iInt ? "通常周期の上書き" : i === iW ? "選択率(%)" : H[i];
+  const head = ["優先順", "ID", "条件", ...keep.map(name)];   // 2026-11-25 ユーザー指定で 優先順位 → 優先順、パターンID → ID
+  // 割り込み: 1・3 なら①長停止のタイマーを待たずに行動する（3 は距離の確認つき）、0 は待つ（0x2DB174）
+  // 3 の距離の確認は「通常周期の上書き」ではなく条件の欄に「距離xx以内で」（ピンク）として書く（2026-11-04 ユーザー指定）
+  const INT = {0: "なし", 1: "あり", 3: "あり"};
+  const diff = Number($("pdiff").value);
+  // SP の指定の選択肢はボスごとに作り直す（同じボスのあいだは選んだものを残す）
+  const sps = spRanges(m), psp = $("psp");
+  if (psp.dataset.no !== mkey(m)) {
+    psp.innerHTML = sps.map((x, n) => `<option value="${n}">${esc(x.label)}</option>`).join("");
+    psp.value = "0";   // 既定は「なし」（2026-11-04 ユーザー指定。前は SP が最も低い範囲）
+    psp.dataset.no = mkey(m);
+    psp.disabled = sps.length === 1;
+  }
+  const sp = sps[Number(psp.value)]?.iv ?? FULL.sp;
+  // 戦闘ID の指定: 種類 16（戦闘ID＝引数）のパターンがある敵だけ。引数ごとの選択肢と「それ以外」（−1）。既定は最初の戦闘ID
+  const battles = [...new Set(m.patterns.filter(r => Number(r[iKind]) === 16).map(r => Number(r[iArg])))].sort((a, b) => a - b);
+  const pb = $("pbattle");
+  if (pb.dataset.no !== mkey(m)) {
+    pb.innerHTML = [...battles.map(a => `<option value="${a}">戦闘ID${a}${BATTLE_NAME[a] ? `(=${BATTLE_NAME[a]})` : ""} の行動パターンを表示する</option>`),
+      battles.length ? `<option value="-1">戦闘ID${battles.join("・")}以外の行動パターンを表示する</option>` : ""].join("");
+    pb.dataset.no = mkey(m);
+  }
+  $("pbattle-w").hidden = !battles.length;
+  const battle = battles.length ? Number(pb.value) : -1;
+  const { order, rank, dead, boxes, multis, cutters, unreachable, modes } = patPriority(m, diff, sp, battle);
+  // SECOND 以上で限定のパターン（選んだ難易度で成り立つもの）は、難易度の条件と行動を紫の文字にする
+  const limited = r => { const d = needDiff(parseInt(r[iCond], 16)); return d >= 2 && d <= diff; };
+  // 表示の絞り込み: 自分の状態（条件 0x400、フォルトゥナは『飛翔』）の行、カウンター（味方の動きに反応する種類 1・5・10）とそれ以外、
+  // 高 SP（種類 11 = SP 以上）・低 SP（種類 12 = SP 以下）の行。当てはまる行がないチェックボックスは押せなくする
+  const isState = r => (parseInt(r[iCond], 16) & 0x400) !== 0;
+  // カウンター（味方側の状態を見る行）: 味方の動きに反応する種類 1・5・10 と、味方側の状態の条件
+  // （ターゲットの HP・SP 0x100・0x200・0x800・0x1000、自身の背後に味方 0x80000）が付いた行。割り込みの有無は問わない（2026-11-04、ユーザー指示）
+  const isCounter = r => [1, 5, 10].includes(Number(r[iKind])) || (parseInt(r[iCond], 16) & 0x81B00) !== 0 || Number(r[iInt]) !== 0;   // 2026-11-28 ユーザー指定で 割り込みありの行も（ウィッチ P0 など）
+  // イベントボイス再生済み（条件 0x40000 = [2FD190] bit30 が 0）の行。フォルトゥナは自己強化の P1 だけ
+  // 回数限定（条件 0x20000000 = 一度だけ）の行
+  const isOnce = r => (parseInt(r[iCond], 16) & 0x20000000) !== 0;
+  const isVoice = r => (parseInt(r[iCond], 16) & 0x40000) !== 0;
+  // 自身単独のとき限定（条件 0x20000 = 他に敵がいない）の行。ダンタリオン・オセ・フォルネウスなど
+  const isAlone = r => (parseInt(r[iCond], 16) & 0x20000) !== 0;
+  $("pstate-l").textContent = m.stateText ? `${m.stateName}の行動` : m.stateName ? `${m.stateName}状態での行動` : "印 0x200000 の状態での行動";   // 2026-11-20 文言（例: 飛翔状態での行動）
+  $("pstate-l").classList.toggle("lb-boss", ![218, 96].includes(m.no));   // 文言の背景は行と同じ（スナーク・ヴェパールの状態の行は通常の背景）
+  $("pstate").disabled = !m.patterns.some(isState);
+  $("ponce").disabled = !m.patterns.some(isOnce);
+  $("pvoice").disabled = !m.patterns.some(isVoice);
+  $("pcounter").disabled = !m.patterns.some(isCounter);
+  // 非カウンター行動しかない敵では出さない（全部隠れるだけなので。2026-11-04 ユーザー指定）
+  $("pnoncounter").disabled = !m.patterns.some(r => !isCounter(r)) || !m.patterns.some(isCounter);
+  $("palone").disabled = !m.patterns.some(isAlone);
+  // ダンタリオン（106）は「セージが居ないとき」「セージが居るとき」の 2 つ（2026-11-04 ユーザー指定）。ほかの敵は今までどおり「自身単独のとき限定」だけ
+  const dant = m.no === 106;
+  $("palone-l").textContent = dant ? "セージが居ないときの行動" : "自身単独のとき限定の行動";
+  const isOthers = r => ((modes.get(m.patterns.indexOf(r)) ?? 0) & OTHERS) !== 0;   // 上に「他の敵が居ない」の組があって実質「他の敵が居る」の行
+  $("pothers").disabled = !dant || !m.patterns.some(isOthers);
+  const isNotState = r => ((modes.get(m.patterns.indexOf(r)) ?? 0) & NOT_STATE) !== 0;   // 上に印の組があって実質「印なし」の行（スナークは殻から出ている）
+  // スナーク（96）「殻から出ているときの…」、ヴェパール（218）「ハサミがもげる前の…」（2026-11-04 ユーザー指定）
+  const NOTSTATE_L = {96: "殻から出ているときの行動", 218: "ハサミがもげる前の行動"};
+  $("pnotstate-l").textContent = NOTSTATE_L[m.no] ?? "";
+  $("pnotstate").disabled = !NOTSTATE_L[m.no] || !m.patterns.some(isNotState);
+  // ダンタリオンでは この 2 つをチェックボックスの欄の一番上の段に並べる（2026-11-04 ユーザー指定。grid の order）
+  const own = ["pstate", "pnotstate", "pvoice", ...(dant ? ["palone", "pothers"] : [])];
+  for (const id of ["pstate", "pnotstate", "pvoice", "palone", "pothers"]) $(id).closest("label").style.order = own.includes(id) ? -1 : "";
+  $("pspacer").hidden = own.filter(id => !$(id).disabled).length % 2 === 0;
+  const hide = (test, id) => r => test(r) && !$(id).checked;   // チェックを外すと隠す（2026-11-20 から。前はチェックで隠していた）
+  const hidden = [hide(isState, "pstate"), hide(isVoice, "pvoice"), hide(isOnce, "ponce"), hide(isCounter, "pcounter"), hide(r => !isCounter(r), "pnoncounter"), hide(isAlone, "palone"), hide(isOthers, "pothers"), hide(isNotState, "pnotstate")];
+  // 選んだ難易度・SP で選ばれない行のうち、ほかの難易度か SP の範囲なら選ばれる行は出さない。
+  // どの難易度・SP でも選ばれない行（没パターン・種類 2/3/15 など）だけを灰色で残し、「没パターンらしきものも表示する」のチェックを外すと隠す（既定はチェックあり＝表示）
+  const ranks = DIFF_NAMES.flatMap((_, d) => sps.flatMap(x => [...battles, -1].map(b => patPriority(m, d, x.iv, b).rank)));
+  const never = new Set(m.patterns.map((_, i) => i).filter(i => ranks.every(rk => rk.get(i) === "選ばれない")));
+  $("pdead").disabled = !never.size;
+  // 押せないチェックボックスは出さない
+  for (const id of ["pstate", "pvoice", "pcounter", "pnoncounter", "ponce", "pdead", "palone", "pothers", "pnotstate"]) $(id).closest("label").hidden = $(id).disabled;
+  const out = i => rank.get(i) === "選ばれない" && !never.has(i);
+  const shown = i => !hidden.some(h => h(m.patterns[i])) && !(never.has(i) && !$("pdead").checked) && !out(i);
+  const idx = ($("psortby").value === "prio" ? order : m.patterns.map((_, i) => i)).filter(shown);
+  const rows = idx.map(i => {
+    const r = m.patterns[i], x = [...r];
+    const ids = String(r[iAct]).split(/\s+/).filter(Boolean);
+    // 行動ごとの欄を縦にそろえる: 「行動後の後退」が 2 行以上の行動は、ほかの列にも同じ数だけ空行を足す
+    const pad = id => "<br>".repeat(Math.max(0, actLines(m, id) - 1));
+    const join = f => ids.map((id, k) => f(id, k) + pad(id)).join("<br>");
+    if (iAct >= 0) x[iAct] = join(id => actLabel(m, id));
+    if (iAct >= 0 && limited(r)) x[iAct] = `<span class="c-purple k-lim">${x[iAct]}</span>`;
+    // 単位: 選択率は「50%」、消費TPは「TP50」、TP を使わない行動は「ー」（2026-11-04、ユーザー指示）
+    const ws = String(r[iW]).split(/\s+/).filter(Boolean);
+    if (iW >= 0) x[iW] = join((id, k) => esc(ws[k] ?? "") + "%");
+    const tpText = id => { const v = actTp(m, id); return Number(v) > 0 ? `TP${v}` : v === "" || v == null ? "" : "ー"; };
+    // 晶術を撃たない行動（種類 1 でも命令 67 もない）なのに必要TP があるものは黄色（k-tpweap。2026-11-26 ユーザー指定）
+    const tpWeap = id => { const a = m.actions.find(q => String(q[0]) === String(id)); return !!a && Number(actTp(m, id)) > 0 && Number(a[D.actionHead.findIndex(h => h.startsWith("種類(+06"))]) !== 1 && !m.armor?.spell?.[String(id)]; };
+    const tpHtml = id => tpWeap(id) ? `<span class="k-tpweap">${esc(tpText(id))}</span>` : esc(tpText(id));
+    const tp = join(tpHtml);
+    const tgt = join(id => tgtHtml(m, id));
+    const dist = join(id => esc(actDist(m, id)));
+    // 一番下の行動が TP を使うなら、TP が足りないときは下の空き枠（行動 0・重み 0）へ進み、行動 0 が出る（0x2DB1C8～）。
+    // その行動 0 を注釈と同じ色（c-fb）で 1 行足し、選択率の欄に「TP{必要TP}未満」と書く
+    const lastTp = Number(actTp(m, ids[ids.length - 1]));
+    const fbLine = v => `<br><span class="c-fb k-tpfb">${v}</span>`;
+    // TP不足時の行: 赤字（c-fb）は「行動」「選択率」の列だけ。消費TP から右は通常の色（2026-11-04、ユーザー指示）
+    const fbPlain = v => `<br>${v}`;
+    // 行動後の後退（文言の \n で改行し、色を付ける）
+    // 行動のフラグ 0x20000 なら「& 定位置交換」（紫 k-fswap）を足す（2026-11-26 ユーザー指定。④に入るとき 0x2DBD4C で入れ替えるので、後退しない（0x800）なら起きない）
+    const backText = id => {
+      const b = actBack(m, id), t = esc(b.t).replace(/\n/g, "<br>");
+      const sw = actSwap(m, id) && b.k !== "後退しない" ? ` &amp; <span class="c-purple k-fswap" data-k="定位置交換">定位置交換</span>` : "";
+      return (b.t ? `<span class="${b.c}" data-k="${esc(b.k)}">${t}</span>` : t) + sw;
+    };
+    const back = ids.map(backText).join("<br>");
+
+    // 通常周期の上書きの文字色: 割り込みあり オレンジ（c-orange。2026-11-20 ユーザー指定、前はピンク c-int）、味方側の状態を見る行で割り込みなし 水色（c-aqua）、それ以外はそのまま
+    if (iInt >= 0) {
+      const t = esc(INT[r[iInt]] ?? r[iInt]), ic = Number(r[iInt]) !== 0 ? "c-orange k-intr" : isCounter(r) ? "c-aqua k-intr2" : "";
+      x[iInt] = ic ? `<span class="${ic}">${t}</span>` : t;
+    }
+    // 先に選ばれるパターンの条件（HP・SP・TP の部分）を「（～なら優先順位 k が先）」の形で書く
+    const cutText = j => {
+      const q = m.patterns[j], t = boxLines(numBox(Number(q[iKind]), Number(q[iArg]), parseInt(q[iCond], 16) >>> 0, sp), sp).map(([, x]) => x).join(" 且つ ");
+      return t ? `（${t}なら優先順位 ${rank.get(j)} が先）` : `（優先順位 ${rank.get(j)} が先）`;
+    };
+    // 実質の前衛・後衛モード（patPriority の modes）は条件のビットに足して書く
+    const kind = Number(r[iKind]), arg = Number(r[iArg]), cond = (parseInt(r[iCond], 16) | (modes.get(i) ?? 0)) >>> 0;
+    const lines = dead.has(i) ? ["選ばれない。(没パターン？)"]
+      : unreachable.has(i) ? [...condLines(m, kind, arg, cond, null), `（いつも優先順位 ${cutters.get(i).map(j => rank.get(j)).join("・")} が先に選ばれる）`]
+      : boxes.has(i) ? condLines(m, kind, arg, cond, boxes.get(i), [], sp)
+      : multis.has(i) ? condLines(m, kind, arg, cond, {multi: multis.get(i), note: (cutters.get(i) ?? []).map(j => rank.get(j)).join(",")}, [], sp)
+      : condLines(m, kind, arg, cond, null, (cutters.get(i) ?? []).map(cutText));
+    // 「一度だけ」は先頭に <一度だけ>（1 行なら同じ行、2 行以上なら見出しの行）
+    const multi = lines.length > 1;
+    // 文字色: 自分の HP の行は深い緑、自分の SP の行は水色。
+    // SECOND 以上で限定の難易度の行は紫、『晶術発動モーション中』『晶術詠唱中』は明るいオレンジ、『攻撃モーション中』は TP不足時の行動と同じ色（c-fb、2026-11-04 ユーザー指定）、『アイテム使用モーション中』は黄色（その語だけ）
+    // 自分の HP の行は長停止の値と同じ明るい緑（c-green）、「ターゲットとの距離 >」と後衛モードは SP と同じ水色、「<」と前衛モードは TP不足時の行動と同じ色 c-fb（2026-11-04 ユーザー指定）
+    const lineCls = t => /^難易度/.test(t) && limited(r) ? "c-purple k-lim" : /^HP/.test(t) ? "c-green k-hp" : /^SP\d/.test(t) ? "c-cyan k-sp" : /^TP\d+未満/.test(t) ? "c-tpl k-tplt"
+            : /^TP\d+以下/.test(t) ? "c-yellow k-tple" : /^TP\d/.test(t) ? "c-yellow k-tpge"
+            : /^イベントボイスON/.test(t) ? "c-int k-voice" : /^FOEが張られていない$/.test(t) ? "c-purple k-foec0" : /^FOEが張られている$/.test(t) ? "c-purple k-foec1" : "";   // イベントボイスの行は「あり」と同じピンク（2026-11-04 ユーザー指定）
+    const paint = t => {
+      const h = esc(t).replace("『晶術発動モーション』", '<span class="c-lorange k-castm">『晶術発動モーション』</span>')
+                           .replace("『詠唱中』", '<span class="c-lorange k-castm">『詠唱中』</span>')
+                           .replace("『攻撃モーション』", '<span class="c-fb k-atkm">『攻撃モーション』</span>')
+                           .replace("『アイテム使用硬直』", '<span class="c-yellow k-itemm">『アイテム使用硬直』</span>')
+                           .replace("『飛翔』", '<span class="c-yellow k-fly">『飛翔』</span>')   // 自身が『飛翔』状態である（2026-11-04 ユーザー指定）
+                           // 回復の晶術（ヒール・リザレクション・キュア）を詠唱中の行は、その名前を通常周期の上書き「あり」と同じピンク（c-int）に（2026-11-04 ユーザー指定）
+                           .replace(/^(ヒール|リザレクション|キュア)( を詠唱中の味方がいる)/, '<span class="c-int k-heal">$1</span>$2')
+                           // それ以外の晶術の名前（インクイジターのデルタレイ・プリズムフラッシャ・ディバインセイバーなど）は黄色、
+                           // 後衛モード・前衛モードは「である」を除いた語だけ色を付ける（2026-11-04 ユーザー指定）
+                           .replace(/^(?!<)([^ ]+)( を詠唱中の味方がいる)$/, '<span class="c-yellow k-spellname">$1</span>$2')
+                           .replace(/^後衛モード/, '<span class="c-cyan k-rear">後衛モード</span>').replace(/^前衛モード/, '<span class="c-fb k-front">前衛モード</span>')
+                           // 距離の行は「(遠) xxx <」「(近) xxx >」の部分だけ色を付ける（遠 = 低HP と同じ c-far、近 = c-fb。2026-11-04 ユーザー指定）
+                           .replace(/^(\(遠\) \d+ &lt;)/, '<span class="c-far k-dfar">$1</span>').replace(/^(\(近\) \d+ &gt;)/, '<span class="c-fb k-dnear">$1</span>');
+      const c = lineCls(t);
+      return c ? `<span class="${c}">${h}</span>` : h;
+    };
+    const out = lines.map(paint);
+    // 割り込み 3: ①の途中で選ばれても、ターゲットとの距離が行動 0 の距離の範囲（+0x04～+0x02）の外なら②へ移らない（0x2DB248。行動 0 の上限が 0 なら確認しない）。
+    // 種類の条件の行（モーションの味方・ターゲットとの距離など）の頭に「距離xx以内で」をピンク（c-int）で付ける（2026-11-04 ユーザー指定）
+    const pres = {};   // 行の番号 → 頭に付けた「距離xx以内で」
+    if (Number(r[iInt]) === 3 && !dead.has(i)) {
+      const d0 = actDist(m, "0"), kt = KIND_TEXT[kind] ? KIND_TEXT[kind](arg) : null;
+      const j = kt ? lines.indexOf(kt) : -1;
+      if (d0 && d0 !== "制限なし" && j >= 0) {
+        const [lo, hi] = d0.split("～");
+        // 2026-11-28 ユーザー指定で 2 行に: 「① 距離96以内」「② (条件)」（前は「距離96以内で (条件)」の 1 行）
+        const pre = Number(lo) ? `距離${lo}～${hi}` : `距離${hi}以内`;   // 下限があるのはダンタリオンだけ（80～110）
+        out[j] = `<span class="c-int k-pre">① ${pre}</span><br>② ` + out[j];
+        pres[j] = `① ${pre} ② `;
+      }
+    }
+    const once = (parseInt(r[iCond], 16) & 0x20000000) && ![2, 3, 15].includes(Number(r[iKind])) && !dead.has(i);
+    // 一度だけ: 最初の条件の行をくるんで「<HP5%未満で一度だけ>」、開幕の行は「<開幕で一度だけ>」（行ぜんぶを一度だけの色 .once。2026-11-04 ユーザー指定）。
+    // 条件の行がなければ「<一度だけ>」
+    const onceTag = t => `<span class="once">&lt;${esc(t)}&gt;</span>`;
+    if (once) {
+      const j = lines.indexOf("(開幕1回の確定行動)");
+      // 自身単独のとき限定（0x20000）の開幕の行は「<自身だけになってから一度だけ>」とし、「他の敵が居ない」の行は書かない（ダンタリオン P4。2026-11-04 ユーザー指定）
+      const k = lines.indexOf("他の敵が居ない");
+      if (j >= 0 && isAlone(r)) { out[j] = onceTag("自身だけになってから一度だけ"); if (k >= 0) out.splice(k, 1); }
+      else if (j >= 0) out[j] = onceTag("開幕で一度だけ");
+      else if (lines.length) out[0] = onceTag(`${pres[0] ?? ""}${lines[0]}で一度だけ`);
+      else out.unshift(onceTag("一度だけ"));
+    }
+    // 現実的に起こらない TP不足時の行は書かない（2026-11-25 ユーザー指定）:
+    // 開幕1回の確定行動（戦闘の初めは TP が満タン。バルバトス 1 のグランヴァニッシュ、マグナディウエスのラストヴァニッシャーなど）と、
+    // 条件に「TPxx以上」「TPxx超」があり、一番下の行動の消費TP がその値以下のもの（ヴェパールの『詠唱中』カウンターのフレイムドライブ = TP50以上・TP15）。
+    // 上の行動で TP が足りなくても一番下まで送られれば必ず足りるので、行動 0 には進まない
+    const tpMin = Math.max(-1, ...lines.map(t => { const q = /^TP(\d+)(以上|超)/.exec(t); return q ? Number(q[1]) + (q[2] === "超" ? 1 : 0) : -1; }));
+    // 「<HP満タンで一度だけ>」（バルバトス 1 のグランヴァニッシュ）も、最初に選ばれるのは戦闘の初めなので開幕と同じ扱い
+    const fbNever = (lines.includes("(開幕1回の確定行動)") && !isAlone(r)) || (once && lines[0] === "HP満タン") || lastTp <= tpMin;
+    const fb = ids.length && ids.length < 8 && lastTp > 0 && !fbNever;
+    const c = out.join("<br>");
+    if (fb) {
+      if (iAct >= 0) x[iAct] += fbLine(actLabel(m, "0"));
+      if (iW >= 0) x[iW] += fbLine("TP不足時");
+    }
+    const y = keep.map(k => x[k]);
+    y.splice(keep.indexOf(iW) + 1, 0, fb ? tp + fbPlain(tpHtml("0")) : tp, fb ? tgt + fbPlain(tgtHtml(m, "0")) : tgt, fb ? dist + fbPlain(esc(actDist(m, "0"))) : dist, fb ? back + fbPlain(backText("0")) : back);
+    const row = [rank.get(i), x[0], c, ...y];
+    // 行の背景: 選ばれない 灰色、ボス固有の条件（自分の状態・イベントボイス再生済み）黄色、カウンター オレンジ、通常抽選 そのまま
+    // ヴェパール（218）の「ハサミがもげた後」・スナーク（96）の「殻に籠っている」の行は通常の背景（2026-11-04 ユーザー指定）
+    row.cls = rank.get(i) === "選ばれない" ? "p-dead" : (isState(r) && ![218, 96].includes(m.no)) || isVoice(r) ? "p-boss" : isCounter(r) ? "p-counter" : "";
+    if (once) row.cls += " p-once";   // 回数限定の行動の行（背景色はカラーピッカーの「回数限定の行動」。2026-11-25 ユーザー指定）
+    return row;
+  });
+  head.splice(3 + keep.indexOf(iW) + 1, 0, "必要TP", "タゲ選択", "距離制限", "行動後の後退");   // 2026-11-26 ユーザー指定で 攻撃に入る距離 → 距離制限（攻撃行動一覧とそろえる）   // 2026-11-26 ユーザー指定で 消費TP → 必要TP（晶術以外は消費しない）
+  const col = i => 3 + keep.indexOf(i);
+  return table(head, rows, [0, 1, col(iW) + 3], [2, col(iAct), col(iW), col(iW) + 1, col(iW) + 2, col(iW) + 3, col(iW) + 4, head.indexOf("通常周期の上書き")],
+    [col(iW), col(iW) + 1, col(iW) + 2, col(iW) + 3, col(iW) + 4, head.indexOf("通常周期の上書き")]);   // タゲ選択も中央ぞろえ   // 選択率・消費TP・行動後の後退・通常周期の上書きは中央ぞろえ（2026-11-04、ユーザー指示）
+}
+
+// 行動の表: 行動番号の右に名前の列を足す（名前が分かっている敵だけ）
+// 行動の当たり判定（m.actHits[行動] = {total, anim, hits: [[時刻, 行, 属性, 種類(+0B), 威力, 命中補正, 効果, 確率, "anim"?], …]}。tools/tod2_enemy_hit.py）
+// 2026-11-05 ユーザー指定で 属性・威力・命中補正・状態異常・全体フレーム・発生フレーム の列（+11 の代わり）
+const ELEM_NAME = {1: "地", 2: "水", 3: "火", 4: "風", 5: "光", 6: "闇", 7: "無"};
+const EFF_SHORT = {1: "毒", 2: "衰", 3: "麻", 4: "凍", 5: "鈍", 24: "気"};
+const EFF_NAME = {6: "効果6", 7: "攻撃低下", 8: "防御低下", 9: "知性低下", 10: "命中低下", 11: "回避低下", 12: "運低下", 13: "SP回復力低下", 14: "TP回復力低下",
+  15: "詠唱速度低下", 16: "地耐性低下", 17: "水耐性低下", 18: "火耐性低下", 19: "風耐性低下", 20: "光耐性低下", 21: "闇耐性低下", 22: "HP自動回復", 23: "状態異常防止",
+  25: "HP回復", 26: "SP減少", 27: "TP減少", 29: "即死?"};
+const uniq = a => [...new Set(a)];
+// 属性: 属性の名前に、種類(+0B) が 3（晶術扱い）でなければ「武」（物理）を足す。例「光+武」「風」
+const elemText = h => { const e = ELEM_NAME[h[2]], w = Number(h[3]) !== 3 ? "武" : ""; return e && w ? `${e}+${w}` : e || w || "ー"; };
+// 状態異常の強さ = 敵の Lv（難易度の補正後）÷ 10（最低 1）。確率は攻撃データの値（運の差の補正は入れていない）
+const effText = (m, h) => {
+  const e = Number(h[6]);
+  if (!e) return "";
+  const b = e & 0x7F, lv = Math.max(1, Math.trunc(Number(byDiff("Lv")(m.lv ?? 0)) / 10));
+  return `${e & 0x80 ? "自:" : ""}${EFF_SHORT[b] ?? EFF_NAME[b] ?? `効果${b}`}Lv${lv}: ${h[7]}%`;   // 「毒Lv4: 20%」コロンの後にスペース（2026-11-25 ユーザー指定）
+};
+function hitCells(m, id, kind) {
+  const a = (m.actHits || {})[id];
+  // 晶術（1）は敵ファイルの攻撃データを使わない。ガード系（4）はガードの動き（+0F のアニメを使うかは未確認）なので出さない
+  if ([1, 4].includes(Number(kind)) || !a) return ["ー", "ー", "ー", "ー", "ー", "ー"];
+  // 特殊（3）は命令 +0xD6 = 16 の動きで、+0F のアニメのコマの当たり判定を使うかは未確認 → アニメのコマの分は数えない（スクリプト・飛び道具の分だけ）
+  const hs = Number(kind) === 3 ? a.hits.filter(h => h[8] !== "anim") : a.hits;
+  const j = f => { const v = uniq(hs.map(f)).filter(x => x !== ""); return v.length ? v.join(" / ") : "ー"; };
+  const hit = h => { const v = Number(h[5]); return v > 0 ? `+${v}` : String(v); };
+  // 発生: 攻撃（段階 8）の始まりから最初の当たり判定まで。アニメは段階 8 の 1 フレーム後から始まる（記録で確認）ので +1
+  // 飛び道具（proj）は判定が出る時刻で、相手に届くまでの時間は入らないので「飛」を付ける。アニメ・命令の当たり判定があればそちらを優先
+  const own = hs.filter(h => h[8] !== "proj"), pr = hs.filter(h => h[8] === "proj");
+  // 飛び道具だけの行動はセルにホバーの文を持たせる（2026-11-28 ユーザー指定。「(飛)」の印はそのまま）
+  const first = own.length ? String(own[0][0] + 1) : pr.length ? `<span class="f-proj" data-tip="${pr[0][9] != null ? `${pr[0][9] + 1}f：飛び道具のアニメーションに切り替え\n → \n` : ""}${pr[0][9] != null && pr[0][9] === pr[0][0] ? "同" : ""}${pr[0][0] + 1}f：攻撃判定発生">${pr[0][0] + 1}(飛)</span>` : "ー";
+  return [j(elemText), j(h => String(h[4])), j(hit), j(h => effText(m, h)), a.total == null ? "ループ" : String(a.total), first];
+}
+// 行動 +06 の種別（0x2DBB48。notes/モンスターデータ.md）。2 はデータにない
+const ACT_KIND = {0: "近接", 1: "晶術", 3: "特殊", 4: "ガード"};   // 2026-11-25 ユーザー指定で「ガード系」→「ガード」
+// 種別のホバーの下に足す文（2026-11-26 ユーザー指定の文言）
+const KIND_NOTE = ["", [["※近接用のスクリプトを通すために、晶術であるのにも関わらず、近接として登録されている行動が多数ある。", "k-kspell"]], "",   // 先頭の "" で上の説明との間を 2 行に（2026-11-26 ユーザー指定）
+  "例1：グラシャラボラスのバーンストライク\n→ ファイアブレスを連携前の行動として登録するため。\n例2：\nエルレイン2のインディグネイトジャッジメント\n→ 詠唱中の鋼体と、直前の払いモーションを登録するため。\n例3：\nティアマットのネガティブゲイト、マグナディウエスの各種晶術\n→ 詠唱中の鋼体を付与するため"];
+const KIND_LEGEND = [
+  ["近接", "普通の攻撃。動作前に③短停止を経由する。"],
+  ["晶術", "③短停止を通らずに詠唱する。"],
+  ["特殊", "その場で出す特殊な動き。距離はほとんど 0 で、近づかずに出す。\n強化・FOE・<挑発>・威嚇など、中身は攻撃のスクリプトで決まる"],
+  ["ガード", "プレスガード、バックステップ。"],   // 2026-11-05 ユーザー指定（+10 が 11 プレスガード・10 バックステップ）
+];
+// 行動ごとの「見られる最低の難易度」（2026-11-25 ユーザー指定）: その行動を含む行動パターン（種類 2・3・15 以外）の難易度の条件（needDiff）の最小。
+// パターンにない行動は、スクリプトの打ち切り（cut）で派生する晶術ならその難易度、ほかは 0（いつも出す）。行動 0 は TP不足時に出るので 0
+function actMinDiff(m) {
+  const iAct = D.patternHead.findIndex(h => h.startsWith("行動番号")), iCond = D.patternHead.findIndex(h => h.startsWith("条件(+04"));
+  const iKind = D.patternHead.findIndex(h => h.startsWith("種類(+00)")), iSp = D.actionHead.findIndex(h => h.startsWith("晶術番号"));
+  const md = {"0": 0};
+  for (const r of m.patterns) {
+    if ([2, 3, 15].includes(Number(r[iKind]))) continue;
+    const d = needDiff(parseInt(r[iCond], 16) >>> 0);
+    for (const id of String(r[iAct]).split(/\s+/).filter(Boolean)) md[id] = Math.min(md[id] ?? 9, d);
+  }
+  for (const [, sp] of Object.values(m.armor?.cut || {})) {
+    if (sp == null) continue;
+    const a = m.actions.find(r => Number(r[iSp]) === sp);
+    if (a && md[a[0]] == null) md[a[0]] = Math.min(...Object.values(m.armor.cut).filter(c => c[1] === sp).map(c => c[0]));
+  }
+  return id => md[String(id)] ?? 0;
+}
+// 使われていない行動（2026-11-26 ユーザー指定。攻撃行動一覧で行の背景を没パターンと同じ灰色 p-dead にする）:
+// どの難易度・SP帯・戦闘ID でも選ばれない行動パターン（没パターン・種類 2/3/15 など）にしか出てこない行動。
+// 行動 0（TP不足時に出る）と、スクリプトの打ち切りで派生する晶術（cut）は使われる扱い。連携攻撃・追加晶術で出る行動は分かっていないので数えていない
+function unusedActs(m) {
+  const iAct = D.patternHead.findIndex(h => h.startsWith("行動番号")), iKind = D.patternHead.findIndex(h => h.startsWith("種類(+00)"));
+  const iArg = D.patternHead.findIndex(h => h.startsWith("引数")), iSp = D.actionHead.findIndex(h => h.startsWith("晶術番号"));
+  const sps = spRanges(m), battles = [...new Set(m.patterns.filter(r => Number(r[iKind]) === 16).map(r => Number(r[iArg])))];
+  const ranks = DIFF_NAMES.flatMap((_, d) => sps.flatMap(x => [...battles, -1].map(b => patPriority(m, d, x.iv, b).rank)));
+  const used = new Set(["0"]);
+  m.patterns.forEach((r, i) => { if (!ranks.every(rk => rk.get(i) === "選ばれない")) String(r[iAct]).split(/\s+/).filter(Boolean).forEach(id => used.add(id)); });
+  for (const [, sp] of Object.values(m.armor?.cut || {})) { const a = m.actions.find(r => Number(r[iSp]) === sp); if (a) used.add(String(a[0])); }
+  return new Set(m.actions.map(r => String(r[0])).filter(id => !used.has(id)));
+}
+function actTable(m) {
+  const H = D.actionHead, at = p => H.findIndex(h => h.startsWith(p));
+  const iS = at("③短停止 ノーマル"), iB = at("③短停止 基本値"), iK = at("種類(+06"), iTp = at("必要TP");
+  const iHi = at("距離 上限"), iLo = at("距離 下限"), iC = H.indexOf("+0C"), iE = H.indexOf("+0E"), iSp = at("晶術番号");
+  // 2026-11-05 ユーザー指定: +0C（ボイス番号）・晶術番号(+10) は出さない、+0E は「タゲ選択」（行動パターン一覧と同じ表示）、
+  // 距離 上限・下限はまとめて「距離」（下限～上限。上限 0 は「制限なし」）、種類(+06) は「種別」。
+  // +12 は分けて「短停止」（晶術以外。選んだ難易度での幅だけ）と「詠唱時間」（晶術。EASY は ×13/10、0x2DB6E8）、そのあと「TP」（必要TP +13）
+  const drop = [iC, iLo, iSp, iS, iB, iTp, H.indexOf("+11")];   // +11（攻撃データの行）は 属性・威力… の列に置き換え
+  const cols = H.map((h, i) => i).filter(i => !drop.includes(i));
+  const iF = at("+0F");   // +0F は攻撃中のアニメ番号（2026-11-05 記録で確認、ユーザー指定で「アニメ番号」）
+  const iFl = at("フラグ(+08");   // 行動フラグ +08 は「特殊フラグ」として文言で出す（2026-11-20 ユーザー指定。flagHtml）
+  const name = i => i === iK ? "種別" : i === iE ? "タゲ選択" : i === iHi ? "距離制限" : i === iF ? "アニメ番号" : i === iFl ? "派生攻撃" : H[i];   // 2026-11-26 ユーザー指定で 特殊処理フラグ → 派生攻撃（連携攻撃・追加晶術・難易度での派生だけ。ほかのビットは接敵手段・行動後の後退へ）   // 2026-11-25 ユーザー指定で 距離 → 距離制限、特殊フラグ → 特殊処理フラグ
+  // 種別: 攻撃のスクリプトに命令 67（晶術を出す）がある種類 0 の行動は「近接」を赤字（k-kspell。2026-11-26 ユーザー指定。m.armor.spell は tod2_enemy_armor.py）
+  const kindHtml = r => { const t = esc(ACT_KIND[r[iK]] ?? r[iK]); return Number(r[iK]) === 0 && m.armor?.spell?.[r[0]] ? `<span class="k-kspell">${t}</span>` : t; };
+  const cell = (r, i) => i === iK ? kindHtml(r) : i === iE ? tgtHtml(m, r[0]) : i === iHi ? actDist(m, r[0]) : i === iFl ? flagHtml(r[i], Number(r[iK]) === 1, cutText(m, r[0])) : r[i];
+  const spell = r => Number(r[iK]) === 1;
+  const cast = v => curDiff() === 0 ? Math.trunc(Number(v) * 13 / 10) : Number(v);
+  const one = t => { const [lo, hi] = String(t).split("～"); return lo === hi ? lo : t; };   // 幅が 0 なら値だけ（2026-11-05 ユーザー指定）
+  // 攻撃中の鋼体（命令 30、2026-11-24）。ボス専用の処理の鋼体（BOSS_ACT_ARMOR）は黄色で出す（2026-11-25）
+  const armorCell = r => {
+    const b = BOSS_ACT_ARMOR[m.no]?.(spell(r), m);
+    if (b) return `<span class="c-yellow boss-armor">${esc(b)}</span>`;
+    const a = (m.armor?.acts || {})[r[0]]; return a ? a.map(x => armorText(x[3])).join(" → ") : "ー";
+  };
+  const extra = r => [approachHtml(r[iFl]), ...hitCells(m, r[0], r[iK]), spell(r) ? "ー" : one(wait3(Number(r[iB]))), spell(r) ? String(cast(r[iB])) : "ー", r[iTp], armorCell(r)];
+  const named = Object.keys(m.actNames || {}).length > 0;
+  const head = [...cols.map(name), "接敵手段", "属性", "威力倍率", "命中補正", "状態異常の付与", "全体F",   // 2026-11-25 ユーザー指定で 威力 → 威力倍率、状態異常 → 状態異常の付与
+                                 "発生F", "短停止", "詠唱時間", "TP", "行動付属鋼体"];
+  if (named) head.splice(1, 0, "行動名");
+  // 選んだ難易度では見られない行動は出さない（ガープのエンシェントノヴァは MANIA 以上だけ）。HARD 以上でしか見られない行動の名前は紫 #c58af9（k-hardact。2026-11-25 ユーザー指定）
+  const minD = actMinDiff(m);
+  const nameHtml = r => { const n = esc(m.actNames[r[0]] || ""); return n && minD(r[0]) >= 3 ? `<span class="c-purple k-hardact">${n}</span>` : n; };
+  const shownActs = m.actions.filter(r => minD(r[0]) <= curDiff()), unused = unusedActs(m);
+  const rows = shownActs.map(r => { const x = [...cols.map(i => cell(r, i)), ...extra(r)]; if (named) x.splice(1, 0, nameHtml(r)); return x; });
+  // 列の並び（2026-11-05 ユーザー指定）。+00 は「スクリプト番号」（攻撃番号(+00) から改名）
+  const ren = h => h.startsWith("攻撃番号") ? "スクリプト番号" : h;
+  const ORDER_ = ["行動", "行動名", "スクリプト番号", "アニメ番号", "種別", "距離制限", "接敵手段", "派生攻撃", "タゲ選択",
+    "属性", "状態異常の付与", "威力倍率", "命中補正", "短停止", "全体F", "発生F", "詠唱時間", "TP", "行動付属鋼体"];
+  const hd = head.map(ren);
+  const idx = ORDER_.map(o => hd.findIndex(h => h.startsWith(o))).filter(k => k >= 0);
+  hd.forEach((_, k) => { if (!idx.includes(k)) idx.push(k); });   // 並びに入れていない列は末尾に（今はない）
+  const head2 = idx.map(k => hd[k]), rows2 = rows.map(r => idx.map(k => r[k]));
+  rows2.forEach((x, k) => { if (unused.has(String(shownActs[k][0]))) x.cls = "p-dead"; });   // 使われていない行動は灰色の行
+  const p = s => head2.findIndex(h => h.startsWith(s));
+  // 数の列は右ぞろえ（行動・スクリプト番号・アニメ番号）。種別・タゲ選択・距離と 属性～TP は中央
+  const num = ["行動", "スクリプト番号", "アニメ番号"].map(p).filter(k => k >= 0 && head2[k] !== "行動名");
+  const center = ["種別", "接敵手段", "派生攻撃", "タゲ選択", "距離制限", "属性", "状態異常の付与", "威力倍率", "命中補正", "短停止", "全体F", "発生F", "詠唱時間", "TP", "行動付属鋼体"].map(p);
+  return table(head2, rows2, num, [p("行動名"), p("種別"), p("接敵手段"), p("タゲ選択"), p("派生攻撃"), p("行動付属鋼体"), p("発生F")].filter(k => k >= 0), center);   // 3 つ目の引数は HTML のまま出す列
+}
+// 攻撃のスクリプトの命令 56・57（難易度の値 < 引数 ならそこで終わる）を持つ行動の文言（2026-11-25）。
+// 続きが命令 67（晶術を出す）なら「HARD以上でネガティブゲイトに派生」（晶術の名前は、同じ敵の晶術番号が同じ行動の名前）、ほかは「HARD以上で続きの攻撃あり」
+function cutText(m, act) {
+  const c = m.armor?.cut?.[String(act)];
+  if (!c) return "";
+  const [n, sp] = c;
+  if (curDiff() < n) return "";   // その難易度より下では出さない（2026-11-25 ユーザー指定）
+  if (sp == null) return `${DIFF_NAMES[n]}以上で続きの攻撃あり`;
+  const iSp = D.actionHead.findIndex(h => h.startsWith("晶術番号"));
+  const a = m.actions.find(r => Number(r[iSp]) === sp);
+  const nm = a && m.actNames?.[a[0]];
+  return `${DIFF_NAMES[n]}以上で${nm || `晶術${sp}`}に派生`;
+}
+// 攻撃行動一覧の見出しの難易度の右の表記（2026-11-25 ユーザー指定、薄い文字）。SECOND より上の難易度で行動が変わるか:
+// 行動パターンの難易度の条件（needDiff）・行動の連携/追加晶術のフラグ（0x4000 HARD・0x8000 MANIA。0x2000 = NORMAL 以上は低難易度側なので数えない）・スクリプトの打ち切り（cut）。
+// 能力値や停止時間など、どの敵でも難易度で変わる数値は数えない
+function diffNote(m) {
+  const iCond = D.patternHead.findIndex(h => h.startsWith("条件(+04"));
+  const iFl = D.actionHead.findIndex(h => h.startsWith("フラグ(+08"));
+  const t = new Set();
+  m.patterns.forEach(r => { const d = needDiff(parseInt(r[iCond], 16)); if (d >= 2) t.add(d); });
+  m.actions.forEach(r => { const f = parseInt(r[iFl], 16); if (f & 0x8000) t.add(4); else if (f & 0x4000) t.add(3); });
+  Object.values(m.armor?.cut || {}).forEach(([n]) => { if (n >= 2) t.add(n); });
+  const ds = [...t].sort((a, b) => a - b).map(d => DIFF_NAMES[d]);
+  if (!ds.length) return "高難易度での行動変化なし";   // 2026-11-25 ユーザー指定（前は「高難易度パターンなし」）
+  if (ds.length === 1) return `${ds[0]}以上で行動変化あり`;   // 2026-11-27 ユーザー指定で 変化 → 行動変化
+  return ds.map((x, k) => `${x}で${k ? "更に" : ""}行動変化`).join(" / ");
+}
+// 特殊フラグのセルにマウスを乗せたときの補足（2026-11-20 ユーザー指定の文言）。[項目, 説明, 注記]。セルにこの項目があるときだけ窓を出す
+const FLAG_TIP = [
+  // 2026-11-26 ユーザー指定の文言（C は歩き・C (ダッシュ) は走り。どちらも初期位置へ戻る）
+];
+function showFlagTip(td) {
+  const t = td.innerText, hit = FLAG_TIP.filter(([k]) => t.includes(k));
+  if (!hit.length) return false;
+  showTip(td, hit.map(([k, v]) => [k, v]), hit.map(x => x[2]));
+  return true;
+}
+// 攻撃行動一覧の「特殊フラグ」（行動 +08 のビット。2026-11-20 ユーザー指定の文言。意味は notes/モンスターデータ.md「行動のフラグ」と引き継ぎ.md の 2026-11-20）
+// 0x10・0x20・0x40・0x10000 は行動パターン一覧の「行動後の後退」に出すのでここには書かない。0x80 は意味が未確定なので書かない。
+// 該当なしは「なし」。複数あれば改行して並べる。セルにマウスを乗せると元の値（hex）
+// 攻撃行動一覧の「接敵手段」（2026-11-26 ユーザー指定。前は特殊処理フラグに書いていた 0x1・0x2・0x4・0x1000・0x200 をここへ移した）。
+//  0x4 タゲの後方にワープ・0x2 タゲの前方にワープ（段階 4、0x2DB7D0）、0x1 ダッシュ（②接敵 0x2DB548）、0x1000 すり抜ける（決めたとき +0xE6 に 0x20 = 押し合わない）、なければ前歩き。
+//  0x1 と 0x1000 の両方（28 行動）は「すり抜けるダッシュ」。0x200（近すぎると後退して再抽選）は 2 行目に足す
+function approachHtml(hex) {
+  const f = parseInt(hex, 16) >>> 0;
+  const [t, c] = f & 0x4 ? ["タゲの後方にワープ", "c-int k-fwarp"] : f & 0x2 ? ["タゲの前方にワープ", "c-int k-fwarp"]
+    : f & 0x1 ? [f & 0x1000 ? "すり抜けるダッシュ" : "ダッシュ", "c-cyan k-fdash"] : f & 0x1000 ? ["すり抜ける前歩き", "c-cyan k-fthru"] : ["前歩き", ""];
+  const out = [c ? `<span class="${c}">${t}</span>` : t];
+  if (f & 0x200) out.push("近すぎると後退して再抽選");
+  return out.join("<br>");
+}
+function flagHtml(hex, spell, cutTxt) {
+  // 文言と文字色は 2026-11-20 ユーザー指定: ワープ・後方ワープ = ピンク（c-int）、行動後に定位置を交換・行動後に後退しない = 紫（c-purple）、
+  // 行動前に右端へと移動 = 黄色（c-yellow）、ダッシュで接敵・前の敵をすり抜けて接敵・連携攻撃 = 水色（c-cyan）、追加晶術 = 紫（c-purple。2026-11-25 ユーザー指定、前はオレンジ）。近すぎると後退して再抽選 は色なし
+  const f = parseInt(hex, 16) >>> 0, out = [];
+  // 0x800（行動後に後退しない）は行動後の後退の「後退しない」と同じなので書かない（2026-11-26 ユーザー指定）
+  const lv = f & 0x8000 ? "MANIA以上" : f & 0x4000 ? "HARD以上" : f & 0x2000 ? "NORMAL以上" : "";   // 連携: 0x2000 = EASY 以外、0x4000 = HARD 以上、0x8000 = MANIA 以上
+  // 選んだ難易度がその難易度より下なら出さない（2026-11-25 ユーザー指定。下の cutTxt も同じ）
+  const lvN = f & 0x8000 ? 4 : f & 0x4000 ? 3 : f & 0x2000 ? 1 : 0;
+  if (lv && curDiff() >= lvN) out.push(spell ? [`追加晶術(${lv})`, "c-purple k-faddsp"] : [`連携攻撃(${lv})`, "c-cyan k-fchain"]);
+  // 0x20000（行動後に定位置を交換）は行動後の後退の列に「& 定位置交換」で出す（2026-11-26 ユーザー指定）
+  // 0x20（定位置までダッシュ）は行動後の後退の「ダッシュB」と同じビットなので、特殊処理フラグには書かない（2026-11-26 ユーザー指定。前は「行動前に右端へと移動」と誤って書いていた。0x20 を見るのは④の 0x2DBD98・0x2DBDE0 だけ）
+  if (cutTxt) out.push([cutTxt, "c-purple k-fcut"]);   // 攻撃のスクリプトの命令 56・57（難易度で打ち切り。2026-11-25）
+  const html = out.map(([t, c]) => c ? `<span class="${c}">${esc(t)}</span>` : esc(t)).join("<br>");
+  return `<span title="+08 = ${esc(String(hex))}">${out.length ? html : "なし"}</span>`;
+}
+
+function rawTable(m) {
+  const rows = D.columns.map((c, i) => {
+    const v = m.v[i];
+    const unk = c.label === "" || c.label === "?";
+    return `<tr><td>${esc(c.col)}</td><td>${esc(c.group)}</td><td class="${unk ? "unknown" : ""}">${esc(c.label || "（見出しなし）")}</td>` +
+      `<td>${esc(c.hex)}</td><td class="n ${isEmpty(v) ? "empty" : ""}">${isEmpty(v) ? "" : esc(v)}</td></tr>`;
+  }).join("");
+  return `<table class="f"><thead><tr><th>列</th><th>区分</th><th>名前</th><th>位置(hex)</th><th>値</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// 敵の画像の大きさ: 枠の高さ（左のパラメータ欄と同じ）から姿勢のプルダウンの分を引いた高さと、横幅の上限 PIC_MAX_W に収まる、いちばん大きい倍率 PIC_K に拡大する。
+// ドット絵なので、半端な倍率だと 1 ドットの幅がばらつく。1.5 倍（1px・2px が交互）まではユーザーが許容（2026-11-03）。等倍でも収まらないときだけ縮める
+// 倍率はその敵の姿勢（左向き・正面・ガード）すべての画像で求めた倍率のうち最小にそろえる（1 つだけ大きく映らないように。2026-11-03）
+const PIC_MAX_W = 480, PIC_K = [3, 2, 1.5, 1];   // 倍率は 3 倍まで（小さい敵が粗くなりすぎるため）
+function fitPic() {
+  const img = $("pic").querySelector("img");
+  if (!img || !img.naturalWidth) return;
+  const pane = $("params").parentElement, pad = 22;   // 枠の上下の余白（10px ずつ）と線（1px ずつ）
+  const top = $("poserow").offsetHeight + 8;   // 画像の下の姿勢のプルダウンと、その上の間（#pic の margin-bottom 8px。2026-11-04 にプルダウンを下へ移した）
+  const maxH = pane.offsetHeight - pad - top, maxW = Math.min(PIC_MAX_W, document.documentElement.clientWidth - 32 - pad);
+  const kOf = ([w, h]) => { const fit = Math.min(maxH / h, maxW / w); return PIC_K.find(x => x <= fit) ?? fit; };
+  const sizes = Object.keys(POSE_DIR).map(pose => PIC_SIZE.get(picUrl(D.monsters[ORDER[cur]], pose))).filter(Boolean);
+  const k = Math.min(kOf([img.naturalWidth, img.naturalHeight]), ...sizes.map(kOf));
+  img.style.width = Math.round(img.naturalWidth * k) + "px";
+  img.style.height = Math.round(img.naturalHeight * k) + "px";
+}
+// 姿勢: 左向き（図鑑の絵 img/NNN.png）、正面（戦闘のアニメ 12 の最初のコマ img/front/）、ガード（アニメ 3 の最初のコマ img/guard/）。
+// 正面・ガードは tools/enemy_sprite/export_pose.py で C:\PS2\ToD2_モンスター画像\正面・ガード に書き出したもの。ない敵は「画像なし」
+// 2026-11-04 に 前歩き（アニメ 1）・後歩き（2）・ダッシュ（11）・仰け反り（4）・ダウン（5）を足した（ユーザーの依頼。export_pose.py の書き出し）
+// 2026-11-20 詠唱（アニメ 6）・発動（アニメ 7）を足した（ユーザーの依頼）。記録済みの .bin 6 本で、敵のモーション 14（詠唱）→ アニメ 6、15（発動）→ アニメ 7 と確認。
+// 晶術の行動（種類 1）を持つ敵だけ書き出した（ほかの敵のアニメ 6・7 は別の動きの可能性があるため）。ない敵は「画像なし」
+const POSE_DIR = {side: "", front: "front/", guard: "guard/", walk: "walk/", back: "back/", dash: "dash/", hurt: "hurt/", down: "down/", cast: "cast/", release: "release/"};
+const POSE_V = "20261128zb";   // 正面・ガードの絵を書き出し直したら上げる（ブラウザのキャッシュ対策）
+const picUrl = (m, pose) => pose === "side" && !m.img ? null : `img/${POSE_DIR[pose]}${String(m.no).padStart(3, "0")}.png${pose === "side" ? "" : "?v=" + POSE_V}`;
+// 画像の URL → [幅, 高さ]（ない画像は null）。fitPic でほかの姿勢の大きさを見るために、3 つとも先に読んでおく
+const PIC_SIZE = new Map();
+function picture(m) {
+  const pose = $("pose").value;
+  for (const ps of Object.keys(POSE_DIR)) {
+    const u = picUrl(m, ps);
+    if (!u || PIC_SIZE.has(u)) continue;
+    PIC_SIZE.set(u, null);
+    const im = new Image();
+    im.onload = () => { PIC_SIZE.set(u, [im.naturalWidth, im.naturalHeight]); fitPic(); };
+    im.src = u;
+  }
+  const none = `<div class="missing" style="padding:40px 20px">画像なし</div>`;
+  $("pic").innerHTML = !picUrl(m, pose) ? none : `<img src="${picUrl(m, pose)}" alt="${esc(m.name)}">`;
+  const img = $("pic").querySelector("img");
+  if (!img) return;
+  img.onerror = () => { $("pic").innerHTML = none; };
+  img.complete && img.naturalWidth ? fitPic() : img.onload = fitPic;
+}
+
+// 画像の窓（2026-11-04 ユーザー指定）。保存は選んだ拡大率で（100% なら等倍）。ドット絵なので拡大は最近傍（ぼかさない）
+// すべて表示の並び。[名前, 姿勢, 左右反転]
+const POP_ALL = [[["左向き", "side"], ["左正面", "front"], ["右正面", "front", true], ["右向き", "side", true]],
+  [["前歩き", "walk"], ["後歩き", "back"], ["ガード", "guard"], ["ダッシュ", "dash"]],
+  [["仰け反り", "hurt"], ["ダウン", "down"], ["詠唱", "cast"], ["発動", "release"]]];
+function openPop() {
+  $("pop-pose").value = "all";   // 窓は「すべて表示」から（2026-11-28 ユーザー指定。前は画像の枠の姿勢）
+  $("picpop").hidden = false;
+  popLoad();
+}
+// 窓の画像を、いまのモンスター・姿勢のものにする（ない姿勢は「画像なし」）
+function popLoad() {
+  const m = D.monsters[ORDER[cur]], u = picUrl(m, $("pop-pose").value), img = $("pop-img");
+  $("pop-title").textContent = `${String(m.no).padStart(3, "0")} ${m.name}`;
+  const all = $("pop-pose").value === "all";
+  $("pop-all").hidden = !all; $("pop-one").hidden = all;
+  if (all) {   // すべて表示: ない姿勢は「画像なし」。保存は 1 枚ずつのときだけ
+    $("pop-save").disabled = true;
+    $("pop-all").innerHTML = POP_ALL.flat().map(([t, ps, flip]) => { const uu = picUrl(m, ps);
+      return `<figure><figcaption>${esc(t)}</figcaption>${uu ? `<img src="${esc(uu)}" alt="" class="${flip ? "flip" : ""}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'missing',textContent:'画像なし'}))">` : `<div class="missing">画像なし</div>`}</figure>`; }).join("");
+    $("pop-all").querySelectorAll("img").forEach(im => { const f = () => popScaleOne(im); im.complete && im.naturalWidth ? f() : im.addEventListener("load", f); });
+    return;
+  }
+  const none = v => { img.hidden = v; $("pop-none").hidden = !v; $("pop-save").disabled = v; };
+  if (!u) { none(true); return; }
+  img.onload = () => { none(false); popScale(); };
+  img.onerror = () => none(true);
+  img.src = u;
+  if (img.complete && img.naturalWidth) { none(false); popScale(); }
+}
+function popScaleOne(img) { const k = Number($("pop-scale").value); if (!img.naturalWidth) return; img.style.width = Math.round(img.naturalWidth * k) + "px"; img.style.height = Math.round(img.naturalHeight * k) + "px"; }
+function popScale() {
+  $("pop-all").querySelectorAll("img").forEach(popScaleOne);
+  const img = $("pop-img"), k = Number($("pop-scale").value);
+  if (!img.naturalWidth) return;
+  img.style.width = Math.round(img.naturalWidth * k) + "px";
+  img.style.height = Math.round(img.naturalHeight * k) + "px";
+}
+function closePop() { $("picpop").hidden = true; }
+function popSave() {
+  const m = D.monsters[ORDER[cur]], img = $("pop-img"), k = Number($("pop-scale").value);
+  if (!img.naturalWidth) return;
+  const cv = document.createElement("canvas");
+  cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+  const cx = cv.getContext("2d");
+  cx.imageSmoothingEnabled = false;
+  cx.drawImage(img, 0, 0, cv.width, cv.height);
+  // 名前: NNN_名前_姿勢.png（100% 以外は _150% などを足す）
+  const pct = Math.round(k * 100);
+  const name = `${String(m.no).padStart(3, "0")}_${m.name}_${$("pop-pose").selectedOptions[0].text}${pct === 100 ? "" : `_${pct}%`}.png`.replace(/[\\/:*?"<>|]/g, "_");
+  cv.toBlob(b => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(b); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }, "image/png");
+}
+
+// cur は ORDER（選べるモンスターの並び）の中の位置。ORDER の中身は D.monsters の添字
+let ORDER = [];
+function show(p) {
+  cur = (p + ORDER.length) % ORDER.length;
+  const m = D.monsters[ORDER[cur]];
+  $("mon").value = $("mon2").value = cur;
+  params(m);
+  picture(m);
+  $("t-pat").innerHTML = patTable(m);
+  $("t-act").innerHTML = actTable(m);
+  $("pdiff2-note").textContent = diffNote(m);
+  $("t-raw").innerHTML = rawTable(m);
+  history.replaceState(null, "", "#" + mkey(m));
+}
+
+// 一覧（2026-11-25 ユーザー指定で、出す敵を 行の表示/非表示 で選べるようにした）: ボスだけ / ボス + 強制戦闘での敵 / すべての敵（初め）。
+// 並びは「敵の並び順」と同じ。1 体ずつに出る敵（ORDER にある = ボス・強制戦闘）の行だけ、押すとその敵の 1 体ずつを開く
+const LIST_ROWS_KEY = "tod2mon_listRows_v1";
+// 一覧の列ラベルでの並べ替え。初めは No（ID）の小さい順（2026-11-28 ユーザー指定）。ユーザーが並べ替えたら localStorage（tod2mon_lsort_v1）に覚えて次も同じ並び
+const LIST_SORT_KEY = "tod2mon_lsort_v1";
+let listSort = {col: "No", dir: 1};
+try { const v = JSON.parse(localStorage.getItem(LIST_SORT_KEY)); if (v && typeof v.col === "string" && (v.dir === 1 || v.dir === -1)) listSort = v; } catch (e) {}
+// 一覧の列の並び（見出しの名前の配列。2026-11-28 ユーザー指定）。空なら元の並び
+const LIST_ORDER_KEY = "tod2mon_lorder_v1";
+let listColOrder = [];
+try { const v = JSON.parse(localStorage.getItem(LIST_ORDER_KEY)); if (Array.isArray(v)) listColOrder = v; } catch (e) {}   // 一覧の列ラベルでの並べ替え（ページを開いている間だけ）
+const listRows = () => { try { const v = localStorage.getItem(LIST_ROWS_KEY); return ["boss", "forced", "all"].includes(v) ? v : "all"; } catch (e) { return "all"; } };
+function list() {
+  const mode = listRows(), keys = selKeys();
+  let idx = D.monsters.map((m, i) => i);
+  if (mode === "boss") idx = idx.filter(i => TARGETS[0][1].includes(D.monsters[i].no));
+  else if (mode === "forced") idx = idx.filter(i => TARGETS.some(([, n]) => n.includes(D.monsters[i].no)));
+  idx.sort((a, b) => sortCmp(D.monsters[a], D.monsters[b], keys));
+  const pcols = LIST_GROUPS.flatMap(g => g.items);   // パラメータ欄の項目（[名前, 値を出す関数, …]）
+  const head = ["No", "名前", "パターン数", "行動数", ...pcols.map(listHead)];
+  // 列ラベルで並べ替え（2026-11-28 ユーザー指定）。listSort = {col: 見出し, dir: -1 大きい順 / 1 小さい順}
+  if (listSort && head.includes(listSort.col)) {
+    const k = head.indexOf(listSort.col);
+    const cellOf = mi => { const m = D.monsters[mi]; if (k === 0) return m.no; if (k === 1) return m.name; if (k === 2) return m.patterns.length; if (k === 3) return m.actions.length;
+      const r = pcols[k - 4]; let v = (r[4] || r[1])(m); if (v && typeof v === "object") v = v.unknown; return isEmpty(v) ? "" : String(v); };
+    const numOf = v => { const t = String(v).replace(/[−－]/g, "-").match(/[-+]?\d+(\.\d+)?/); return t ? Number(t[0]) : NaN; };
+    const order = new Map(idx.map((mi, i) => [mi, i]));
+    idx.sort((a, b) => {
+      const va = cellOf(a), vb = cellOf(b);
+      if (va === "" || vb === "") return (va === "") - (vb === "") || order.get(a) - order.get(b);
+      const na = numOf(va), nb = numOf(vb);
+      const c = !isNaN(na) && !isNaN(nb) ? na - nb : String(va).localeCompare(String(vb), "ja");
+      return c * listSort.dir || order.get(a) - order.get(b);
+    });
+  }
+  // 列の並び（2026-11-28 ユーザー指定: 列ラベルのドラッグ＆ドロップで入れ替え）。覚えた並びにない列は元の位置の順で後ろに足す
+  const perm = [...listColOrder.map(h => head.indexOf(h)).filter(i => i >= 0), ...head.map((_, i) => i).filter(i => !listColOrder.includes(head[i]))];
+  const rows = idx.map(mi => {
+    const m = D.monsters[mi], p = ORDER.indexOf(mi);
+    const pv = r => { let v = (r[4] || r[1])(m); if (v && typeof v === "object") v = v.unknown; return isEmpty(v) ? "" : String(v); };
+    const tds = [`<td class="c">${m.no}</td>`, `<td class="c lname">${esc(m.name)}</td>`,   // 押せるのは名前のセルだけ（2026-11-28 ユーザー指定）
+      `<td class="c ${m.patterns.length ? "" : "empty"}">${m.patterns.length}</td>`,
+      `<td class="c ${m.actions.length ? "" : "empty"}">${m.actions.length}</td>`,
+      ...pcols.map(r => { const v = pv(r); const la = r[0] === "鋼体" && LIST_ARMOR[m.no]; return la ? `<td class="c k-r-armor" data-tip="${esc(la.tip)}">${esc(v)}</td>` : `<td class="c">${esc(v)}</td>`; })];
+    return `<tr${p >= 0 ? ` data-p="${p}"` : ""}>${perm.map(i => tds[i]).join("")}</tr>`;   // 中身は白（パラメータ欄の文字色は列ラベルに。2026-11-28 ユーザー指定）
+  }).join("");
+  const hcls = ["", "", "", "", ...pcols.map(r => r[2] === "k-r-armor" ? "" : r[2] || "")].map(   /* 棒立ち鋼体の列ラベルは白（2026-11-28 ユーザー指定。ガープのセルの色はそのまま） */(c, i) => [c, "lsort", listSort && head[i] === listSort.col ? (listSort.dir < 0 ? "sort-d" : "sort-a") : ""].filter(Boolean).join(" "));
+  $("list").innerHTML = `<table class="f"><thead><tr>${perm.map(i => `<th draggable="true"${hcls[i] ? ` class="${hcls[i]}"` : ""}>${head[i]}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
+  // 列ラベルのドラッグ＆ドロップで列を入れ替える。落とした列ラベルの左半分なら その左、右半分なら その右へ。並びは localStorage（tod2mon_lorder_v1）
+  const thr = $("list").querySelector("thead tr");
+  let dragH = null;
+  const side = (th, e) => { const r = th.getBoundingClientRect(); return e.clientX < r.left + r.width / 2 ? "l" : "r"; };
+  const clearMark = () => thr.querySelectorAll(".drop-l, .drop-r").forEach(t => t.classList.remove("drop-l", "drop-r"));
+  thr.addEventListener("dragstart", e => { const th = e.target.closest("th"); if (!th) return; dragH = th.textContent; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragH); th.classList.add("dragging"); });
+  thr.addEventListener("dragover", e => { const th = e.target.closest("th"); if (!th || dragH == null) return; e.preventDefault(); clearMark(); if (th.textContent !== dragH) th.classList.add("drop-" + side(th, e)); });
+  thr.addEventListener("dragleave", e => { if (!thr.contains(e.relatedTarget)) clearMark(); });
+  thr.addEventListener("dragend", () => { clearMark(); thr.querySelectorAll(".dragging").forEach(t => t.classList.remove("dragging")); dragH = null; });
+  thr.addEventListener("drop", e => {
+    const th = e.target.closest("th"); if (!th || dragH == null) return;
+    e.preventDefault();
+    const to = th.textContent, cur = perm.map(i => head[i]);
+    if (to !== dragH) {
+      cur.splice(cur.indexOf(dragH), 1);
+      cur.splice(cur.indexOf(to) + (side(th, e) === "r" ? 1 : 0), 0, dragH);
+      listColOrder = cur;
+      try { localStorage.setItem(LIST_ORDER_KEY, JSON.stringify(cur)); } catch (err) {}
+    }
+    dragH = null; list();
+  });
+  $("list-n").textContent = `（${idx.length} 体）`;
+  document.querySelectorAll('input[name="lrows"]').forEach(r => r.checked = r.value === mode);
+  $("lf-boss").checked = mode === "boss"; $("lf-forced").checked = mode === "forced";   // 一覧の上部のチェック（2026-11-28）
+  // ホバー（ガープの棒立ち鋼体など、data-tip のあるセル。2026-11-28）
+  $("list").onmouseover = e => { const td = e.target.closest("td[data-tip]"), tip = $("backtip"); if (td) showTip(td, [], td.dataset.tip); else if (tip) tip.hidden = true; };
+  $("list").onmouseleave = e => { if (typeof intoTip === "function" && intoTip(e)) return; const tip = $("backtip"); if (tip) tip.hidden = true; };
+  // 列ラベルを押すと並べ替え: 大きい順 → 小さい順 → 元の並び
+  $("list").querySelectorAll("thead th").forEach(th => th.onclick = () => {
+    const c = th.textContent;
+    listSort = !listSort || listSort.col !== c ? {col: c, dir: -1} : {col: c, dir: -listSort.dir};
+    try { localStorage.setItem(LIST_SORT_KEY, JSON.stringify(listSort)); } catch (e) {}   // ▶ → ▼ → ▲ → ▼ …（一度押した列は ▶ に戻らない。2026-11-28 ユーザー指定）
+    list();
+  });
+  $("list").onclick = e => {
+    const td = e.target.closest("td.lname"), tr = td && td.closest("tr[data-p]");
+    if (tr) { tab("one"); show(Number(tr.dataset.p)); }
+  };
+}
+// 一覧の上部の ボスのみ / ボス + イベント戦闘の敵のみ（2026-11-28 ユーザー指定）。どちらか 1 つ、両方外すと すべての敵（行の表示/非表示の選択と同じ設定）
+[["lf-boss", "boss"], ["lf-forced", "forced"]].forEach(([id, v]) => $(id).addEventListener("change", () => {
+  try { localStorage.setItem(LIST_ROWS_KEY, $(id).checked ? v : "all"); } catch (e) {}
+  list();
+}));
+document.querySelectorAll('input[name="lrows"]').forEach(r => r.addEventListener("change", () => {
+  try { localStorage.setItem(LIST_ROWS_KEY, r.value); } catch (e) {}
+  list();
+}));
+
+function tab(name) {
+  document.querySelectorAll("nav.tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+  $("tab-one").classList.toggle("hidden", name !== "one");
+  $("tab-all").classList.toggle("hidden", name !== "all");
+  document.body.classList.toggle("tab-all", name === "all");   // 行・列の表示/非表示のポップアップの中身を一覧用に（2026-11-25 ユーザー指定）
+}
+
+// データは作り直しても URL が変わらないので、ブラウザのキャッシュをそのまま使わず毎回サーバーに確かめる（no-cache。変わっていなければ 304 で軽い）
+fetch("data/monsters.json", {cache: "no-cache"}).then(r => r.json()).then(d => {
+  D = d;
+  $("built").textContent = "データ作成: " + d.built + "（" + d.monsters.length + " 体）";
+  splitElrein(d);
+  // 同じ名前の行動が 2 つ以上ある敵は、行動番号の順に名前の末尾へ a・b・c… を付ける（「泡狙撃a」「泡狙撃b」。2026-11-25 ユーザー指定）。
+  // 「（FOE）」で終わる名前は、その前に付ける
+  for (const m of d.monsters) {
+    const an = m.actNames || {}, cnt = {};
+    Object.values(an).forEach(n => cnt[n] = (cnt[n] || 0) + 1);
+    const used = {};
+    for (const id of Object.keys(an).sort((a, b) => Number(a) - Number(b))) {
+      const n = an[id];
+      if (cnt[n] < 2) continue;
+      const ch = String.fromCharCode(97 + (used[n] = (used[n] ?? -1) + 1));
+      an[id] = /（FOE）$/.test(n) ? n.replace(/（FOE）$/, ch + "（FOE）") : n + ch;
+    }
+  }
+  // 選択欄の並び（2026-11-20 ユーザー指定）: 優先 1・2・3 のプルダウンで決める。前は「ボス」「イベント戦などで戦う敵」の組ごとに No の順（optgroup）だった
+  const nos = new Set(TARGETS.flatMap(([, n]) => n));
+  $("sortby").innerHTML = SEL_BY.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
+  $("sortby").value = selBy;
+  $("sm-boss").checked = selMode === "boss"; $("sm-forced").checked = selMode === "forced"; $("sm-rta").checked = selMode === "rta";
+  const bossNos = new Set(TARGETS[0][1]), zakoNos = new Set(RTA_ZAKO);
+  let monW = 0;
+  const buildOrder = () => {
+    const keys = selKeys();
+    const keepNo = ORDER.length ? mkey(d.monsters[ORDER[cur]]) : null;
+    ORDER = d.monsters.map((m, i) => i).filter(i => { const mo = selMode === "rta" && !document.body.classList.contains("dev") ? "all" : selMode; return mo === "all" || (mo === "boss" ? bossNos : mo === "rta" ? zakoNos : nos).has(d.monsters[i].no); }).sort(   /* 2026-11-28 ユーザー指定: 1 体ずつに全員（前はボス・イベント戦の敵 nos だけ。画像が全 218 体そろったため） */(a, b) => sortCmp(d.monsters[a], d.monsters[b], keys));
+    const html = ORDER.map((mi, p) => `<option value="${p}">${String(d.monsters[mi].no).padStart(3, "0")} ${esc(d.monsters[mi].name)}</option>`).join("");
+    $("mon").innerHTML = $("mon2").innerHTML = html;
+    if (!monW) {   // すべての敵の名前を入れた選択欄の幅を一度だけ測って、両方の選択欄の最小幅にする
+      const t = document.createElement("select"); t.className = $("mon").className; t.style.cssText = "position:absolute;visibility:hidden;left:-9999px";
+      t.innerHTML = d.monsters.map(mm => `<option>${String(mm.no).padStart(3, "0")} ${esc(mm.name)}</option>`).join(""); document.body.appendChild(t);
+      monW = t.offsetWidth; t.remove();
+      $("mon").style.minWidth = $("mon2").style.minWidth = monW + "px";
+    }
+    return keepNo;
+  };
+  buildOrder();
+  // 並び順の窓（#sortDlg）は 2026-11-28 ユーザー指定で廃止。並び順のプルダウン（#sortby）と 出す敵のチェック（#sm-boss・#sm-forced）を選択欄の横に置いた
+  // 一覧 (全画面)（2026-11-28 ユーザー指定）: 敵の名前を画面いっぱいに段組みで並べ、押すとその敵を開く。並び・絞り込みは選択欄（ORDER）と同じ。
+  // 段は上から下へ（CSS の columns）。広い画面で 7 段、狭いと減らす。× ・Esc・名前を押すと閉じる
+  // 2026-11-28 ユーザー指定: モーダルにしない（右端の 行・列の表示/非表示 ボタンと窓を手前に出し、開いたままチェックやプルダウンを操作できるように）。
+  // 窓の外の 入力欄・ラベル・ボタン・ほかの窓 以外（空いた所）を押すと閉じる。Esc でも閉じる。並び・絞り込みを変えたら中身を描き直す
+  const monAllFill = () => {
+    $("monAllList").innerHTML = `<div class="cols">` + ORDER.map((mi, p) => `<button type="button" data-p="${p}"${p === cur ? ' class="on"' : ""}>${String(D.monsters[mi].no).padStart(3, "0")} ${esc(D.monsters[mi].name)}</button>`).join("") + `</div>`;
+    $("monAllN").textContent = `（${ORDER.length} 体）`;
+  };
+  $("monAllBtn").onclick = () => {
+    const d = $("monAll");
+    if (d.open) { d.close(); return; }
+    monAllFill(); d.show();
+    const on = $("monAllList").querySelector(".on"); if (on) { on.scrollIntoView({block: "nearest"}); on.focus(); }
+  };
+  document.addEventListener("click", e => {
+    const d = $("monAll");
+    if (!d.open || d.contains(e.target) || e.target.closest("input, label, select, button, a, dialog, #sideBtns")) return;
+    d.close();
+  });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && $("monAll").open) $("monAll").close(); });
+  $("monAllList").onclick = e => { const b = e.target.closest("button[data-p]"); if (!b) return; $("monAll").close(); show(Number(b.dataset.p)); };
+  $("monAll").querySelector(".pop-x").onclick = () => $("monAll").close();
+
+  // 出す敵: ボスのみ / ボス＋イベント戦闘の敵のみ（どちらか 1 つ、両方外すとすべての敵。2026-11-28 ユーザー指定）
+  const selChanged = () => {
+    try { localStorage.setItem(SEL_KEY, JSON.stringify({mode: selMode, by: selBy})); } catch (e) {}
+    const keepNo = buildOrder();
+    list();
+    show(Math.max(0, ORDER.findIndex(mi => mkey(d.monsters[mi]) === keepNo)));
+    if ($("monAll").open) monAllFill();   // すべての敵一覧が開いていれば描き直す
+  };
+  new MutationObserver(() => { if (selMode === "rta") selChanged(); }).observe(document.body, {attributes: true, attributeFilter: ["class"]});   // 開発者モードの切り替えで RTAで戦う雑魚 の絞り込みを効かせ直す
+  [["sm-boss", "boss"], ["sm-forced", "forced"], ["sm-rta", "rta"]].forEach(([id, v]) => $(id).onchange = () => {
+    selMode = $(id).checked ? v : "all";
+    $("sm-boss").checked = selMode === "boss"; $("sm-forced").checked = selMode === "forced"; $("sm-rta").checked = selMode === "rta";
+    selChanged();
+  });
+  $("sortby").onchange = () => { selBy = $("sortby").value; selChanged(); };
+  [].forEach(el => el.onchange = () => {   // 前の 優先度1～3 の処理（使わない）
+    const keepNo = buildOrder();
+    list();
+    show(Math.max(0, ORDER.findIndex(mi => mkey(d.monsters[mi]) === keepNo)));
+  });
+  // 行動の表の見出しの右にも同じ選択欄と ◀ ▶（mon2・prev2・next2。2026-11-04 ユーザー指示）
+  $("mon").onchange = e => show(Number(e.target.value));
+  $("psel").onchange = () => { params(D.monsters[ORDER[cur]]); fitPic(); };
+  $("pose").onchange = () => picture(D.monsters[ORDER[cur]]);
+  // 2 つのプルダウンの ◀ ▶: 前後の項目へ（端は回り込む。モンスター選択の ◀ ▶ と同じ。2026-11-04 ユーザー指定）
+  const step = (id, d) => { const s = $(id), n = s.options.length; s.selectedIndex = (s.selectedIndex + d + n) % n; s.dispatchEvent(new Event("change")); };
+  $("psel-prev").onclick = () => step("psel", -1); $("psel-next").onclick = () => step("psel", 1);
+  $("pose-prev").onclick = () => step("pose", -1); $("pose-next").onclick = () => step("pose", 1);
+  // 画像の枠をクリックすると、いまの姿勢の画像を大きく出す窓を開く（拡大率のプルダウン・画像を保存）
+  $("pic").onclick = () => { if ($("pic").querySelector("img")) openPop(); };
+  $("pop-scale").onchange = popScale;
+  $("pop-pose").innerHTML = `<option value="all">すべて表示</option>` + $("pose").innerHTML;   // 先頭に すべて表示（2026-11-28）   // 窓の姿勢のプルダウンは画像の枠のものと同じ項目。選ぶと画像の枠の姿勢も変わる
+  $("pop-pose").onchange = () => { if ($("pop-pose").value !== "all") { $("pose").value = $("pop-pose").value; $("pose").dispatchEvent(new Event("change")); } popLoad(); };
+  $("pop-pose-prev").onclick = () => step("pop-pose", -1); $("pop-pose-next").onclick = () => step("pop-pose", 1);
+  $("pop-scale-prev").onclick = () => step("pop-scale", -1); $("pop-scale-next").onclick = () => step("pop-scale", 1);
+  $("pop-save").onclick = popSave;
+  $("pop-close").onclick = closePop;
+  $("picpop").onclick = e => { if (e.target === $("picpop")) closePop(); };
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("picpop").hidden) closePop(); });
+  window.addEventListener("resize", fitPic);
+  // 「行動後の後退」のセルにマウスを乗せると凡例の窓を出す（セル単位）。「条件」のセルは前衛・後衛モードの行があればその説明
+  $("t-pat").addEventListener("mouseover", ev => {
+    const td = ev.target.closest("td"), tip = $("backtip");
+    const ths = td ? [...td.closest("table").querySelectorAll("thead th")].map(t => t.textContent) : [];
+    if (td && td.querySelector(".act-noname")) showTip(td, [], ACT_NONAME_TIP);   // 行動名が番号のまま（2026-11-28）
+    else if (td && td.cellIndex === ths.indexOf("行動後の後退")) showBackTip(td, ev);
+    else if (td && td.cellIndex === ths.indexOf("タゲ選択")) showTgtTip(td);
+    // 必要TP（行動 +0x13）: 晶術は発動（0x2D191C）で引かれる、晶術以外は選ぶとき（0x2DB210）に比べるだけ（2026-11-26 ユーザー指定の文言。ステート 10 のバルバトスで確認）
+    else if (td && td.cellIndex === ths.indexOf("必要TP")) showTip(td, [], ["晶術の場合\n：必要TP = 詠唱開始の条件 = 発動時の消費TP", "", "武器攻撃の場合\n：必要TP = 行動選択の条件", "",
+      "なぜか武器攻撃であるにも関わらず必要TPが登録されている技がある。（TPxx の文字が黄色）\n現状分かっているものでは、バルバトス3の以下5行動だけ。\n斬り / 払い / 斬り上げ / タックル / 三連殺"]);
+    else if (td && td.cellIndex === ths.indexOf("条件") && showModeTip(td)) return;
+    // 通常周期の上書き（2026-11-28 ユーザー指定の文言）
+    else if (td && td.cellIndex === ths.indexOf("通常周期の上書き") && td.textContent.includes("あり")) showTip(td, [], ["D2の敵の行動基本周期は以下のようになっているが、" + "\n" + "周期上書きあり のカウンターは、", "", "接敵(①)", "短停止(②)", "攻撃行動本体(③)", "離脱(④-a)",
+      [["長停止(④-b) ⇦ ここを打ち切る", "c-orange k-intr"]], "", "(接敵(①)・短停止(②)・攻撃行動本体(③)・離脱(④-a)は省かれない。)"]);   // 2026-11-28 コード（0x2DB16C～）の読みに合わせて直した（前は「③以外を消し飛ばして」）
+    else if (tip) tip.hidden = true;
+  });
+  $("t-pat").addEventListener("mouseleave", ev => { if (intoTip(ev)) return; const tip = $("backtip"); if (tip) tip.hidden = true; });
+  // 攻撃行動一覧の「種別」のセルにマウスを乗せると説明の窓（2026-11-05 ユーザー指定）
+  $("t-act").addEventListener("mouseover", ev => {
+    const td = ev.target.closest("td"), tip = $("backtip");
+    const ths = td ? [...td.closest("table").querySelectorAll("thead th")].map(t => t.textContent) : [];
+    if (td && td.cellIndex === ths.indexOf("種別")) showTip(td, KIND_LEGEND, td.querySelector(".k-kspell") ? KIND_NOTE : null, true);   // 文は「近接」が赤のセルだけ（2026-11-26 ユーザー指定）
+    // 距離制限（2026-11-26 ユーザー指定の文言。2 つ目は「範囲外」と読んだ）
+    else if (td && td.cellIndex === ths.indexOf("距離制限")) showTip(td, [], ["行動選択時、ターゲットとの距離がこの数値の範囲内であれば\n→ その場で短停止 (見た目では長停止との切れ目の区別は不可。)\n→ 攻撃行動", "", "行動選択時、ターゲットとの距離がこの数値の範囲外であれば\n→ 右記の接敵手段でこの範囲まで接敵\n→ 短停止\n→ 攻撃行動"]);   // 2026-11-28 ユーザー指定の文言
+    // 短停止・全体F・行動付属鋼体: 行動の周期（①～④）のどこにあたるかを、その行だけ色（k-cyc #aef8a1）で示す（2026-11-28 ユーザー指定）
+    else if (td && td.cellIndex === ths.indexOf("短停止")) showTip(td, [], cycTip({2: "ここの長さ"}));
+    else if (td && td.cellIndex === ths.indexOf("全体F")) showTip(td, [], cycTip({3: "ここの長さ"}));
+    else if (td && td.cellIndex === ths.indexOf("行動付属鋼体")) showTip(td, [], [...ARMOR_CYC_TIP, ...(td.querySelector(".boss-armor") ? ["", BOSS_ARMOR_TIP] : [])]);
+    else if (td && td.cellIndex === ths.indexOf("タゲ選択")) showTgtTip(td);
+    else if (td && td.cellIndex === ths.indexOf("発生F")) showTip(td, [], [...(td.querySelector(".f-proj") ? [[...td.querySelectorAll(".f-proj")].map(e => e.dataset.tip).join("\n"), ""] : []), HIT_F_TIP]);   // 発生F（2026-11-28 ユーザー指定の説明。飛び道具はその上に時刻）   // 発生F の飛び道具（2026-11-28）
+    else if (td && td.cellIndex === ths.indexOf("派生攻撃") && showFlagTip(td)) return;
+    else if (td && td.querySelector(".boss-armor")) showTip(td, [], BOSS_ARMOR_TIP);   // 行動付属鋼体のうちボス専用の処理のもの（2026-11-25）
+    else if (tip) tip.hidden = true;
+  });
+  $("t-act").addEventListener("mouseleave", ev => { if (intoTip(ev)) return; const tip = $("backtip"); if (tip) tip.hidden = true; });
+  for (const id of ["psortby", "pstate", "pvoice", "pcounter", "pnoncounter", "ponce", "pdead", "palone", "pothers", "pnotstate", "psp", "pbattle"]) $(id).onchange = () => { $("t-pat").innerHTML = patTable(D.monsters[ORDER[cur]]); }
+  // 難易度は長停止（パラメータ欄）と短停止（行動の表）にも効く
+  $("pdiff").onchange = () => { $("pdiff2").value = $("ldiff").value = $("pdiff").value; list(); /* 一覧の難易度もそろえる（2026-11-28） */ const m = D.monsters[ORDER[cur]]; $("t-pat").innerHTML = patTable(m); $("t-act").innerHTML = actTable(m); params(m); fitPic(); };
+  $("prev").onclick = () => show(cur - 1);
+  // 攻撃行動一覧の見出しの ◀ ▶・選択欄・難易度: 上の表の高さが変わってもボタンが画面の同じ位置に残るように、ずれた分だけページをスクロールする（2026-11-25 ユーザー指定。連打用）
+  const keepAt = (el, fn) => { const y = el.getBoundingClientRect().top; fn(); const dy = el.getBoundingClientRect().top - y; if (dy) window.scrollBy(0, dy); };
+  $("prev2").onclick = e => keepAt(e.currentTarget, () => show(cur - 1));
+  // 攻撃行動一覧の見出しの難易度（pdiff2・◀ ▶）は行動パターン一覧の難易度指定（pdiff）と同じ値にそろえる（2026-11-05 ユーザー指定。端は回り込む）
+  $("pdiff2").innerHTML = $("pdiff").innerHTML;
+  $("pdiff2").value = $("pdiff").value;
+  $("mon2").onchange = e => keepAt(e.target, () => show(Number(e.target.value)));
+  $("pdiff2").onchange = e => keepAt(e.target, () => { $("pdiff").value = $("pdiff2").value; $("pdiff").dispatchEvent(new Event("change")); });
+  $("pdiff2-prev").onclick = () => step("pdiff2", -1); $("pdiff2-next").onclick = () => step("pdiff2", 1);
+  // 一覧の上部の難易度（2026-11-28 ユーザー指定）。行動パターン一覧の難易度指定（pdiff）と同じ値
+  $("ldiff").innerHTML = $("pdiff").innerHTML; $("ldiff").value = $("pdiff").value;
+  $("ldiff").onchange = () => { $("pdiff").value = $("ldiff").value; $("pdiff").dispatchEvent(new Event("change")); };
+  $("ldiff-prev").onclick = () => step("ldiff", -1); $("ldiff-next").onclick = () => step("ldiff", 1);
+  $("next").onclick = () => show(cur + 1);
+  $("next2").onclick = e => keepAt(e.currentTarget, () => show(cur + 1));
+  document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => tab(b.dataset.tab));
+  list();
+  // URL の #番号 でその敵を開く（例: #35）
+  // #35 のように番号だけなら、その番号の最初の項目（エルレインは 1）
+  const hashPos = () => { const h = location.hash.slice(1); const p = ORDER.findIndex(mi => mkey(d.monsters[mi]) === h); return p >= 0 ? p : ORDER.findIndex(mi => String(d.monsters[mi].no) === h); };
+  const fromHash = () => {
+    const p = hashPos();
+    if (p >= 0 && p !== cur) show(p);
+  };
+  window.addEventListener("hashchange", fromHash);
+  const first = hashPos();
+  // # がなければオウルベア（No.41）から開く（2026-11-28 ユーザー指定。前は並びの先頭）
+  const owl = ORDER.findIndex(mi => d.monsters[mi].no === 51);   // 2026-11-28 ユーザー指定でガルム（No.51）に変更（前はオウルベア No.41）
+  show(first >= 0 ? first : Math.max(0, owl));
+});
+
+// 行動パターン一覧・攻撃行動一覧の「縦に畳む」と「縦幅を縮める」（2026-11-20 ユーザー指定。calc-console-ui の雛形の一部を移したもの）
+// - 右上の ∧ で畳む（.win-head の行だけ残る）。もう一度押すと広げる（広げたときは縮めた高さも解除＝雛形と同じ）
+// - ホイール: 上下幅が最大のときはページ。縮めているときはウィンドウ内で、一番上・一番下まで行ったらページをスクロール（閉じ込めない。2026-11-20 ユーザー指定）
+// - 枠の下端（上下 5px）をドラッグすると表の部分（.win-body）の高さを 1px 単位で縮める・戻す。縮めた中はホイールでスクロール、表の見出しの行は上に残る
+// - 続きがあるときは下端に帯（横線と矢印）。畳んだ状態・縮めた高さは localStorage（tod2mon_win_v1）に保存
+(() => {
+  const KEY = "tod2mon_win_v1";
+  const FOLD_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10l4.5-4.5 4.5 4.5"/></svg>';
+  const MORE_SVG = '<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10"><path d="M10 0v18.5"/><path d="M5.5 13l4.5 6 4.5-6"/></svg>';
+  let st = {};
+  try { st = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { st = {}; }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} };
+  document.querySelectorAll(".panel.win").forEach(win => {
+    const k = win.dataset.win, body = win.querySelector(".win-body"), s = st[k] || (st[k] = {});
+    const btns = win.querySelector(".win-btns");
+    btns.innerHTML = `<button type="button" class="wb wb-fold">${FOLD_SVG}</button>`;
+    const fb = btns.firstChild;
+    // 表のない枠（行の表示/非表示・列の表示/非表示）は畳むだけ
+    if (!body) {
+      const apply0 = () => { win.classList.toggle("folded", !!s.folded); const t = s.folded ? "ウィンドウを広げる" : "ウィンドウを縦に畳む"; fb.title = t; fb.setAttribute("aria-label", t); };
+      fb.onclick = () => { s.folded = !s.folded; save(); apply0(); };
+      apply0();
+      return;
+    }
+    const band = document.createElement("div");
+    band.className = "more-band";
+    band.innerHTML = `<div class="more-line"></div><div class="more-ic">${MORE_SVG}</div>`;
+    const edge = document.createElement("div");
+    edge.className = "win-edge";
+    edge.title = "ドラッグで縦幅を縮める・戻す";
+    win.append(band, edge);
+    const more = () => {
+      const can = body.classList.contains("shrunk") && body.scrollHeight > body.clientHeight + 1;   // ウィンドウ内で縦にスクロールできるか
+      body.classList.toggle("can-scroll", can);
+      win.classList.toggle("more-on", can && body.scrollTop + body.clientHeight < body.scrollHeight - 1);
+    };
+    const apply = () => {
+      win.classList.toggle("folded", !!s.folded);
+      const t = s.folded ? "ウィンドウを広げる" : "ウィンドウを縦に畳む";
+      fb.title = t; fb.setAttribute("aria-label", t);
+      body.style.maxHeight = s.h ? s.h + "px" : "";
+      body.classList.toggle("shrunk", !!s.h);
+      more();
+    };
+    fb.onclick = () => { s.folded = !s.folded; if (!s.folded) delete s.h; save(); apply(); };
+    body.addEventListener("scroll", more);
+    new MutationObserver(more).observe(body, {childList: true, subtree: true});
+    window.addEventListener("resize", more);
+    // 下端のドラッグ: 最小は表の見出しの行 + 1 行ぶんくらい（60px）、最大は中身の高さ（そこまで戻すと縮めていない状態）
+    edge.addEventListener("pointerdown", ev => {
+      ev.preventDefault();
+      const sy = ev.clientY, h0 = body.clientHeight, nat = body.scrollHeight;
+      document.body.classList.add("edge-resize");
+      const mv = e => {
+        const h = Math.max(Math.min(60, nat), Math.min(nat, h0 + e.clientY - sy));
+        if (h >= nat - 0.5) delete s.h; else s.h = Math.round(h);
+        apply();
+      };
+      const up = () => { document.body.classList.remove("edge-resize"); removeEventListener("pointermove", mv); removeEventListener("pointerup", up); save(); };
+      addEventListener("pointermove", mv); addEventListener("pointerup", up);
+    });
+    apply();
+  });
+})();
+
+// 「列の表示/非表示」（2026-11-20 ユーザー指定）。[チェックボックスの文言, 表の見出し]。チェックを外すとその列を隠す。
+// 行動パターン一覧（PCOLS、localStorage tod2mon_pcol_v1）と、線の下に攻撃行動一覧（ACOLS、tod2mon_acol_v1。2026-11-25 ユーザー指定。属性・行動名はいつも出す）
+const PCOLS = [["優先順", "優先順"], ["ID", "ID"], ["選択条件", "条件"], ["距離制限", "距離制限"], ["必要TP", "必要TP"]];
+const ACOLS = [["行動ID", "行動"], ["スクリプト番号", "スクリプト番号"], ["アニメ番号", "アニメ番号"], ["種別", "種別"], ["距離制限", "距離制限"], ["接敵手段", "接敵手段"], ["派生攻撃", "派生攻撃"],
+  ["タゲ選択", "タゲ選択"], ["状態異常の付与", "状態異常の付与"], ["威力倍率", "威力倍率"], ["命中補正", "命中補正"], ["短停止", "短停止"], ["発生F", "発生F"], ["全体F", "全体F"],
+  ["詠唱時間", "詠唱時間"], ["TP", "TP"], ["行動付属鋼体", "行動付属鋼体"]];
+// 一覧の表の列（LCOLS、tod2mon_lcol_v1。2026-11-25 ユーザー指定。一覧を開いているときの 列の表示/非表示 に出る）
+// 2026-11-28 ユーザー指定: 画像・空欄の数（データ）・棒立ち鋼体 を外し、パラメータ欄の 4 つのまとまりを足した。まとまりは横線で区切り、
+// まとまりごとに全項目をまとめて切り替えるチェックボックスと、項目ごとのチェックボックスを出す
+const LIST_GROUPS = [
+  {name: "基礎ステータス①", items: PARAMS.status[0]}, {name: "基礎ステータス②", items: PARAMS.status[1]},
+  {name: "耐性関連①", items: PARAMS.res[0]}, {name: "耐性関連②", items: PARAMS.res[1]},
+  // 行動関連（2026-11-28 ユーザー指定の短縮名。長停止：SB中 は指定になかったので入れない）
+  // 長停止(幅) = 最長 − 最短（一覧だけの列。2026-11-28 ユーザー指定）を 長停止(最長) の後ろに入れる
+  {name: "行動関連", items: (a => { a.splice(2, 0, ["長停止(幅)", m => { const r = wait1(m, false); if (!r) return ""; const [lo, hi] = r.split("～").map(Number); return `${hi - lo}F`; }, "k-wait", "長停止(幅)"]); return a; })(PARAMS.act[0].filter(r => r && r[3]))},
+];
+const listHead = r => r[3] || r[0];
+const LCOLS = ["No", "名前", "パターン数", "行動数"].map(x => [x, x]);
+// 既定で隠す列（保存がないとき。2026-11-28 ユーザーの Edge の保存（tod2mon_lcol_v1）から: 行動数・基礎ステータス①②・耐性関連①。行動関連は出す）
+LCOLS.defHide = Object.fromEntries(["行動数", "SP回復", "TP回復", "SP軽減", "TP軽減", "EXP", "ガルド", "地耐性", "水耐性", "火耐性", "風耐性", "光耐性", "闇耐性", "Lv", "幸運", "防御回数", "無耐性", "武耐性", "気絶耐性", "種族", "防御", "特殊抵抗", "防御軽減", "前歩", "後歩", "走", "行動参照数", "命中補正値", "オートガードSP", "仰反時SP増減", "命中"].map(l => [l, true]));   // 2026-11-28 ユーザーの Edge の保存（3 回目）
+LCOLS.groups = LIST_GROUPS.map(g => ({name: g.name, cols: g.items.map(r => [listHead(r), listHead(r)])}));
+[[PCOLS, "tod2mon_pcol_v1", "pcols", "t-pat"], [ACOLS, "tod2mon_acol_v1", "acols", "t-act"], [LCOLS, "tod2mon_lcol_v1", "lcols", "list"]].forEach(([COLS, KEY, boxId, tId]) => {
+  let hide = {};
+  try { hide = JSON.parse(localStorage.getItem(KEY)) || COLS.defHide || {}; } catch (e) { hide = {}; }
+  const box = document.getElementById(boxId), tp = document.getElementById(tId);
+  if (!box || !tp) return;
+  const ALL = [...COLS, ...(COLS.groups || []).flatMap(g => g.cols)];   // まとまりの項目も含めた全部（番号 data-i はこの並び）
+  const cb = (l, i) => `<label><input type="checkbox" data-i="${i}" autocomplete="off"${hide[l] ? "" : " checked"}> ${esc(l)}</label>`;
+  let n0 = COLS.length;
+  box.innerHTML = `<div class="pcolgrid">${COLS.map(([l], i) => cb(l, i)).join("")}</div>` + (COLS.groups || []).map((g, gi) => {
+    const h = `<hr class="pop-hr"><label class="pop-sub pgrp"><input type="checkbox" data-g="${gi}" autocomplete="off"> ${esc(g.name)}</label>` +
+      `<div class="pcolgrid">${g.cols.map(([l], k) => cb(l, n0 + k)).join("")}</div>`;
+    n0 += g.cols.length;
+    return h;
+  }).join("");
+  // まとまりのチェックボックス: 全部出ていればチェック、一部だけなら中間の表示
+  const syncGroups = () => (COLS.groups || []).forEach((g, gi) => {
+    const on = g.cols.filter(([l]) => !hide[l]).length, el = box.querySelector(`input[data-g="${gi}"]`);
+    el.checked = on === g.cols.length; el.indeterminate = on > 0 && on < g.cols.length;
+  });
+  syncGroups();
+  const style = document.createElement("style");
+  document.head.appendChild(style);
+  // 表を描き直すたびに、隠す列の番号を見出しから求めて CSS で隠す（cellIndex は変わらないので、ホバーの窓などはそのまま動く）
+  const applyCols = () => {
+    const ths = [...tp.querySelectorAll("table thead th")].map(t => t.textContent);
+    style.textContent = ALL.filter(([l]) => hide[l]).map(([, h]) => ths.indexOf(h)).filter(k => k >= 0)
+      .map(k => `#${tId} table tr > :nth-child(${k + 1}){display:none}`).join(" ");
+  };
+  box.addEventListener("change", ev => {
+    if (ev.target.dataset.g != null) {   // まとまりをまとめて切り替え
+      COLS.groups[Number(ev.target.dataset.g)].cols.forEach(([l]) => { if (ev.target.checked) delete hide[l]; else hide[l] = true; });
+      box.querySelectorAll("input[data-i]").forEach(x => x.checked = !hide[ALL[Number(x.dataset.i)][0]]);
+    } else {
+      const l = ALL[Number(ev.target.dataset.i)][0];
+      if (ev.target.checked) delete hide[l]; else hide[l] = true;
+    }
+    syncGroups();
+    try { localStorage.setItem(KEY, JSON.stringify(hide)); } catch (e) {}
+    applyCols();
+  });
+  new MutationObserver(applyCols).observe(tp, {childList: true});
+  applyCols();
+});
+
+// 行の表示/非表示・列の表示/非表示 のポップアップ（2026-11-25 ユーザー指定。前は常設の枠で、横幅の変更・ドラッグでの配置変更があった）。
+// 画面の右端の追従ボタンで開く・閉じる。モーダルにしない。見出しをつかんで動かす。× と Esc で閉じる。
+// 位置は画面の右端からの距離で決める（2026-11-25 ユーザー指定）: 1 体ずつ ⇔ 一覧 で中身の幅が変わっても右端にくっついたまま。
+// 縦は 行 = 下端（右端のボタンの上に出すので、高さが変わってもボタンとの間が変わらない）、列 = 上端 を基準にする。
+// 動かした位置は各自のブラウザ（localStorage tod2mon_popPos_v1 の {rowDlg: {r: 右端からの距離, v: 下端/上端からの距離}, …}）に覚える
+(() => {
+  const KEY = "tod2mon_popPos_v1";
+  let pos = {}; try { pos = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { pos = {}; }
+  // 2026-11-25 より前の形（[left, top] の配列）は捨てる。残っていると Object.assign で r・v が配列に付いて JSON に残らず、動かした位置が保存されなかった（2026-11-28 に Edge の保存データで判明）
+  ["rowDlg", "colDlg"].forEach(id => { if (Array.isArray(pos[id])) delete pos[id]; else if (pos[id] && typeof pos[id].r === "number" && !pos[id].top) { delete pos[id].r; delete pos[id].v; } });   // 2026-11-28 に上端基準へ変えたので、印（top）のない前の位置は捨てる
+  // 既定の大きさ（2026-11-28 ユーザーの Edge の保存から。1 体ずつのときの横幅）
+  const POP_DEF_POS = {colDlg: {r: 0, v: 318}};   // 行の窓の既定（下端から 669px）は上端基準にしたので外した（右端のボタンの上）   // 既定の位置（ユーザーが窓を置き直したら Edge の保存から入れる。空なら右端のボタン基準）
+  const POP_DEF_SIZE = {rowDlg: {one: {w: 440}, all: {w: 371, h: 140}}, colDlg: {one: {w: 441}, all: {w: 371}}};   // 2026-11-28 2 回目の Edge の保存
+  // 画面の幅・高さはスクロールバーを除いた分（right・bottom の基準と同じ）
+  const VW = () => document.documentElement.clientWidth, VH = () => document.documentElement.clientHeight;
+  const place = (d, bottom, r, v) => {   // r = 右端からの距離、v = 下端（bottom）/上端からの距離。はみ出さないように詰める
+    const w = d.offsetWidth, h = d.offsetHeight;
+    r = Math.max(0, Math.min(VW() - w, r)); v = Math.max(0, Math.min(VH() - Math.min(h, VH()), v));   // 窓全体を画面に収める（2026-11-28。前は 60px 見えていればよく、下端基準の行の窓が画面の低いブラウザで上にはみ出した）
+    d.style.left = "auto"; d.style.right = r + "px";
+    if (bottom) { d.style.top = "auto"; d.style.bottom = v + "px"; } else { d.style.bottom = "auto"; d.style.top = v + "px"; }
+    return {r, v};
+  };
+  [["rowDlg", "rowBtn"], ["colDlg", "colBtn"]].forEach(([id, bid], k) => {
+    const d = document.getElementById(id), btn = document.getElementById(bid), h = d.querySelector("h3"), bottom = false;   // 2026-11-28 ユーザー指定: 行の窓も上端基準（前は下端基準で、画面の低いブラウザや 1 体ずつ で上にはみ出した）
+    const cur = () => { const b = d.getBoundingClientRect(); return {r: VW() - b.right, v: bottom ? VH() - b.bottom : b.top}; };
+    btn.onclick = () => {
+      if (d.open) { d.close(); return; }
+      d.show();   // 2 つ同時にも開ける（2026-11-25 ユーザー指定。いちど同時に開かないようにしたのを戻した）
+      // 2026-11-28 ユーザー指定: 閉じて開き直したときは、前に開いていた位置（動かした位置。pos[id].r・v）で開く。まだ動かしていなければ初めの位置
+      applySize();
+      if (pos[id] && typeof pos[id].r === "number") place(d, bottom, pos[id].r, pos[id].v);
+      else if (POP_DEF_POS[id]) place(d, bottom, POP_DEF_POS[id].r, POP_DEF_POS[id].v);
+      else {   // 初めの位置（2026-11-25 ユーザー指定）: 画面の右端にそろえ、行 = 右端のボタンの並びのすぐ上、列 = 列のボタンのすぐ下
+        const s = document.getElementById("sideBtns").getBoundingClientRect(), b = btn.getBoundingClientRect();
+        // ボタンをドラッグで上下に動かせるので（2026-11-28）、入らない側には出さない: 行は上に入らなければボタンの並びの下、列は下に入らなければボタンの上
+        applySize();   // 覚えた横幅で高さが変わるので、先に大きさを決めてから高さを測る
+        const h = d.offsetHeight;
+        if (!k) place(d, false, 6, s.top - 16 >= h ? s.top - 16 - h : s.bottom + 16);   // 行: 右端のボタンの上（入らなければ下）
+        else place(d, false, 6, b.bottom + 8 + h <= VH() ? b.bottom + 8 : Math.max(0, b.top - 8 - h));
+      }
+    };
+    d.addEventListener("close", () => btn.classList.remove("on"));
+    new MutationObserver(() => btn.classList.toggle("on", d.open)).observe(d, {attributes: true, attributeFilter: ["open"]});
+    d.querySelector(".pop-x").onclick = () => d.close();
+    const save = () => { try { localStorage.setItem(KEY, JSON.stringify(pos)); } catch (e) {} };
+    const savePos = () => { const c = cur(); pos[id] = Object.assign(pos[id] || {}, {r: Math.round(c.r), v: Math.round(c.v), top: 1}); save(); };   // 位置と大きさを覚える（2026-11-28 にもう一度覚えるように戻した）
+    let sx = 0, sy = 0, s0 = null, on = false;
+    h.addEventListener("pointerdown", e => { if (e.target.closest(".pop-x")) return; on = true; sx = e.clientX; sy = e.clientY; s0 = cur(); h.setPointerCapture(e.pointerId); e.preventDefault(); });
+    h.addEventListener("pointermove", e => { if (on) place(d, bottom, s0.r - (e.clientX - sx), bottom ? s0.v - (e.clientY - sy) : s0.v + (e.clientY - sy)); });
+    h.addEventListener("pointerup", () => { if (!on) return; on = false; savePos(); });
+    // 大きさ（2026-11-25 ユーザー指定）: 左端のドラッグで横幅（右端は動かない）、行 = 上端・列 = 下端のドラッグで縦幅（基準の端は動かない）。
+    // ダブルクリックで中身に合わせた大きさに戻す。1 体ずつ と 一覧 で中身が違うので、大きさはそれぞれ覚える（pos[id].size.one / .all = {w, h}）。
+    // 縦幅は中身の高さより大きくしない（中身が増えても決めた高さまで）
+    const mode = () => document.body.classList.contains("tab-all") ? "all" : "one";
+    const applySize = () => {
+      const s = pos[id]?.size?.[mode()] || POP_DEF_SIZE[id]?.[mode()];   // 保存がなければ既定の大きさ
+      d.style.width = s && s.w ? s.w + "px" : ""; d.style.maxWidth = s && s.w ? "none" : "";
+      d.style.height = "";
+      if (s && s.h) { const nat = d.offsetHeight; if (s.h < nat) d.style.height = s.h + "px"; }
+    };
+    const edge = (cls, axis) => {
+      const el = document.createElement("div"); el.className = "pop-edge " + cls; el.title = "ドラッグで大きさを変える（ダブルクリックで元の大きさ）"; d.appendChild(el);
+      el.addEventListener("dblclick", () => { pos[id] = pos[id] || {}; pos[id].size = pos[id].size || {}; pos[id].size[mode()] = {}; applySize(); save(); });   // {} = 中身に合わせる（既定の大きさも使わない）
+      el.addEventListener("pointerdown", ev => {
+        if (ev.button !== 0) return; ev.preventDefault(); ev.stopPropagation();
+        const b = d.getBoundingClientRect(), ex = ev.clientX, ey = ev.clientY, c0 = cur();
+        document.body.classList.add(axis === "x" ? "edge-x" : "edge-y");
+        const mv = e => {
+          pos[id] = pos[id] || {}; pos[id].size = pos[id].size || {}; const s = pos[id].size[mode()] = pos[id].size[mode()] || {};
+          if (axis === "x") s.w = Math.round(Math.max(200, Math.min(VW() - c0.r, b.width - (e.clientX - ex))));
+          else s.h = Math.round(Math.max(80, Math.min(VH(), b.height + (bottom ? -(e.clientY - ey) : e.clientY - ey))));
+          applySize(); place(d, bottom, c0.r, c0.v);
+        };
+        const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); document.body.classList.remove("edge-x", "edge-y"); savePos(); };
+        addEventListener("pointermove", mv); addEventListener("pointerup", up);
+      });
+    };
+    { const body = document.createElement("div"); body.className = "pop-body"; [...d.children].filter(c => c !== h).forEach(c => body.appendChild(c)); d.appendChild(body); }   // 見出しの下を 1 つにまとめてスクロールさせる（端のつまみがスクロールで動かないように）
+    edge("pop-el", "x"); edge(bottom ? "pop-et" : "pop-eb", "y");
+    new MutationObserver(() => { if (d.open) { applySize(); refit(); } }).observe(document.body, {attributes: true, attributeFilter: ["class"]});   // 1 体ずつ ⇔ 一覧 で高さが変わったら画面に収め直す（2026-11-28）
+    const show0 = btn.onclick;
+    btn.onclick = () => { show0(); if (d.open) { applySize(); refit(); } };
+    // 中身（敵ごとのチェックボックス・1 体ずつ ⇔ 一覧）や画面の大きさが変わっても、右端・基準の端からの距離はそのままで、はみ出す分だけ詰める
+    const refit = () => { if (d.open) { const c = cur(); place(d, bottom, c.r, c.v); } };
+    new ResizeObserver(refit).observe(d);
+    addEventListener("resize", refit);
+  });
+  document.addEventListener("keydown", ev => {
+    if (ev.key !== "Escape") return;
+    const ds = ["rowDlg", "colDlg"].map(id => document.getElementById(id)).filter(d => d.open && d.contains(document.activeElement));
+    ds.forEach(d => { ev.preventDefault(); d.close(); });
+  });
+  try { localStorage.removeItem("tod2mon_layout_v1"); } catch (e) {}   // 前の常設の枠の並び・幅
+})();
+
+// 開発者モード（Ctrl+Alt+D。2026-11-25 ユーザーの依頼で calc-console-ui の雛形から移した）: ホバーの説明（#backtip）にポインタを乗せられ、
+// 文字を選べる。クリックすると説明を丸ごとコピー（文字を選んでいるときはコピーしない）。左下に「開発者モード」。localStorage tod2mon_dev_v1
+const intoTip = ev => document.body.classList.contains("dev") && !!ev.relatedTarget?.closest?.("#backtip");
+(() => {
+  const KEY = "tod2mon_dev_v1";
+  const badge = document.createElement("div"); badge.className = "dev-badge"; badge.textContent = "開発者モード"; badge.hidden = true;
+  document.body.appendChild(badge);
+  const setDev = on => {
+    document.body.classList.toggle("dev", on); badge.hidden = !on;
+    try { if (on) localStorage.setItem(KEY, "1"); else localStorage.removeItem(KEY); } catch (e) {}
+  };
+  try { setDev(localStorage.getItem(KEY) === "1"); } catch (e) {}
+  document.addEventListener("keydown", ev => {
+    if (ev.ctrlKey && ev.altKey && !ev.shiftKey && ev.code === "KeyD") { ev.preventDefault(); setDev(!document.body.classList.contains("dev")); }
+  });
+  // 説明から出たら消す（表のセルへ戻るときは、セルの mouseover が出し直す）
+  document.addEventListener("mouseout", ev => {
+    const tip = ev.target.closest?.("#backtip");
+    if (!tip || !document.body.classList.contains("dev") || ev.relatedTarget?.closest?.("#backtip")) return;
+    if (!ev.relatedTarget?.closest?.("#t-pat, #t-act")) tip.hidden = true;
+  });
+  const flash = window.flashCopied = (x, y) => {
+    const f = document.createElement("div"); f.className = "copy-flash"; f.textContent = "コピーしました";
+    f.style.left = (x + 12) + "px"; f.style.top = (y - 28) + "px"; document.body.appendChild(f);
+    setTimeout(() => f.remove(), 1000);
+  };
+  document.addEventListener("click", ev => {
+    if (!document.body.classList.contains("dev")) return;
+    const box = ev.target.closest?.("#backtip"); if (!box) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const sel = getSelection();
+    if (sel && !sel.isCollapsed && box.contains(sel.anchorNode)) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(box.innerText.trim()).then(() => flash(ev.clientX, ev.clientY), () => {});
+  }, true);
+})();
+
+// 配色の調整（カラーピッカー。2026-11-25 ユーザーの依頼で calc-console-ui の雛形から移した。中身は雛形と同じ）。
+// 開発者モード（Ctrl+Alt+D）のときだけ、画面の右端の中央に「カラーピッカー」ボタン。COLOR_ITEMS の項目の色をその場で変えて試す。
+// 「決定」で localStorage（tod2mon_Colors_v2）に保存、「変更をコピー」の内容を Claude に送ると CSS に書き込む。項目はユーザーの頼みで足す
+(() => {
+const APP = "tod2mon_";
+// { tab: "名前" } から次の tab までが 1 つのタブ（このページで足した書き方）。def = その要素がいまの敵の表にないときの初めの色（CSS の値）
+const COLOR_ITEMS = [
+  { tab: "背景色(全体)" },
+  { name: "ページ全体1", var: "--bg" },
+  { name: "ウィンドウ1", var: "--pn" },
+  { name: "表の見出し", var: "--hd" },
+  { name: "ホバーの説明", sel: "#backtip", prop: "background-color", def: "#1b2028" },
+  { name: "入力欄・ボタン", sel: "input:not(#pkHex), select:not(#psortby, #pdiff, #psp, #pbattle), button:not(#bgDlg button, #bgBtn, nav.tabs button)", prop: "background-color", def: "#0f1115" },
+  { name: "強調したプルダウン", sel: "#psortby, #pdiff, #psp, #pbattle", prop: "background-color", def: "#2c3a52" },
+  { name: "枠線", var: "--ln" },
+  { tab: "背景色(表の行)" },
+  { name: "カウンター行動", sel: "table.f tr.p-counter td, .lb-counter", prop: "background-color", def: "#0a1e23" },
+  { name: "飛翔（黄色の行）", sel: "table.f tr.p-boss td, .lb-boss", prop: "background-color", def: "#03140a" },
+  { name: "選ばれないパターン", sel: "table.f tr.p-dead td, .lb-dead", prop: "background-color", def: "#2b2d31" },
+  { name: "回数限定の行動", sel: "table.f tr.p-once td, .lb-once", prop: "background-color", def: "#160926" },
+  { tab: "文字色(汎用)" },
+  { group: "全体" },
+  { name: "通常の文字色", var: "--fg" },
+  { name: "薄文字", var: "--mut" },
+  { name: "一覧の並べ替えの印 ▶ (並べ替えていない列)", var: "--sortn" },   // 2026-11-28 ユーザー指定で向きごとの色
+  { name: "一覧の並べ替えの印 ▲ (小さい順)", var: "--sorta" },
+  { name: "一覧の並べ替えの印 ▼ (大きい順)", var: "--sortd" },
+  { name: "表の見出しの文字", var: "--hdfg" },
+  { name: "ページの題名", sel: "h1", prop: "color" },
+  { name: "選ばれないパターンの文字", sel: "table.f tr.p-dead td", prop: "color", def: "#8a8f98" },
+  { group: "上部のパラメータ" },
+  { name: "長停止", sel: ".k-wait, #list th.k-wait", prop: "color", def: "#aef8a1" },
+  { name: "移動速度", sel: ".k-move, #list th.k-move", prop: "color", def: "#ffd966" },
+  { name: "命中補正", sel: ".k-hit, #list th.k-hit", prop: "color", def: "#f6b26b" },
+  { name: "オートガード・仰け反りのSP", sel: ".k-spp, #list th.k-spp", prop: "color", def: "#76d7ea" },
+  { name: "後歩きAの時間", sel: "dl.kv .k-backt, #list th.k-backt", prop: "color", def: "#ececec" },
+  { name: "エルレイン1・2で違う値", sel: ".k-ediff", prop: "color", def: "#ffd966" },
+  { tab: "文字色(行動パターン表)" },
+  { name: "FOE", sel: ".k-foe", prop: "color", def: "#bcff5c" },
+  { name: "難易度で限定の行動・条件", sel: ".k-lim", prop: "color", def: "#c58af9" },
+  { name: "TP不足時の行動", sel: ".k-tpfb", prop: "color", def: "#df91b5" },
+  { name: "HARD以上でしか見られない行動", sel: ".k-hardact", prop: "color", def: "#c58af9" },
+  { name: "行動名『飛翔』", sel: ".k-actfly", prop: "color", def: "#ffd966" },
+  { name: "行動名『降下』", sel: ".k-actdown", prop: "color", def: "#76d7ea" },
+  { name: "回数限定 <…>", sel: ".once", prop: "color", def: "#c86e9a" },
+  { name: "通常周期の上書き: あり", sel: ".k-intr", prop: "color", def: "#f6b26b" },
+  { name: "通常周期の上書き: なし（味方を見る行）", sel: ".k-intr2", prop: "color", def: "#00ffff" },
+  { name: "種別: 晶術を撃つ近接", sel: ".k-kspell", prop: "color", def: "#ff5b5b" },
+  { name: "必要TP: 武器攻撃", sel: ".k-tpweap", prop: "color", def: "#0682fd" },
+  { name: "行動後の後退: 後歩きB", sel: ".k-backwb", prop: "color", def: "#76d7ea" },
+  { name: "行動後の後退: バクステ", sel: ".k-backbs", prop: "color", def: "#ffd966" },
+  { name: "行動後の後退: 後退しない", sel: ".k-backb", prop: "color", def: "#f6b26b" },
+  { name: "行動後の後退: ワープ", sel: ".k-backw", prop: "color", def: "#fe66f6" },
+  { tab: "文字色(条件1)" },
+  { name: "HPxx", sel: ".k-hp", prop: "color", def: "#46da04" },
+  { name: "SPxx", sel: ".k-sp", prop: "color", def: "#76d7ea" },
+  { name: "TPxx以上", sel: ".k-tpge", prop: "color", def: "#ffd966" },
+  { name: "TPxx以下", sel: ".k-tple", prop: "color", def: "#ffd966" },
+  { name: "TPxx未満", sel: ".k-tplt", prop: "color", def: "#ae9102" },
+  { name: "イベントボイスON", sel: ".k-voice", prop: "color", def: "#ec5bf9" },
+  // 2026-11-26 ユーザー指定で 2 項目に分けた（前は「FOEが張られて(いない/いる)」.k-foec 1 つ）
+  { name: "FOEが張られていない", sel: ".k-foec0", prop: "color", def: "#c1ff68" },
+  { name: "FOEが張られている", sel: ".k-foec1", prop: "color", def: "#e99bff" },
+  { name: "距離xx以内で", sel: ".k-pre", prop: "color", def: "#ec5bf9" },
+  { name: "前衛モード", sel: ".k-front", prop: "color", def: "#df91b5" },
+  { name: "後衛モード", sel: ".k-rear", prop: "color", def: "#76d7ea" },
+  { name: "行動の周期の注記（ここの長さ など）", sel: ".k-cyc", prop: "color", def: "#aef8a1" },
+  { name: "鋼体のホバー: 棒立ち鋼体", sel: ".k-astand", prop: "color", def: "#a3c5ff" },
+  { name: "鋼体のホバー: 行動付属鋼体", sel: ".k-aact", prop: "color", def: "#f6b26b" },
+  { tab: "文字色(条件2)" },
+  { name: "『飛翔』", sel: ".k-fly", prop: "color", def: "#ffd966" },
+  { name: "『詠唱中』『晶術発動モーション』", sel: ".k-castm", prop: "color", def: "#ffb366" },
+  { name: "『攻撃モーション』", sel: ".k-atkm", prop: "color", def: "#df91b5" },
+  { name: "『アイテム使用硬直』", sel: ".k-itemm", prop: "color", def: "#ffd966" },
+  { name: "回復晶術（を詠唱中）", sel: ".k-heal", prop: "color", def: "#ec5bf9" },
+  { name: "ほかの晶術（を詠唱中）", sel: ".k-spellname", prop: "color", def: "#ffd966" },
+  { name: "(遠) xxx <", sel: ".k-dfar", prop: "color", def: "#4a86e8" },
+  { name: "(近) xxx >", sel: ".k-dnear", prop: "color", def: "#df91b5" },
+  { tab: "文字色(攻撃行動表)" },
+  { name: "接敵手段: ダッシュ", sel: ".k-fdash", prop: "color", def: "#76d7ea" },
+  { name: "接敵手段: タゲの前方・後方にワープ", sel: ".k-fwarp", prop: "color", def: "#d087fe" },
+  { name: "接敵手段: すり抜ける前歩き", sel: ".k-fthru", prop: "color", def: "#76d7ea" },
+  { name: "行動後に後退しない", sel: ".k-fnoback", prop: "color", def: "#c58af9" },
+  { name: "追加晶術", sel: ".k-faddsp", prop: "color", def: "#c58af9" },
+  { name: "連携攻撃", sel: ".k-fchain", prop: "color", def: "#76d7ea" },
+  { name: "行動後の後退: 定位置交換", sel: ".k-fswap", prop: "color", def: "#c58af9" },
+  { name: "難易度で派生・続きの攻撃", sel: ".k-fcut", prop: "color", def: "#c58af9" },
+  { name: "ボス専用の行動付属鋼体", sel: ".boss-armor", prop: "color", def: "#ffd966" },
+  { tab: "文字色(耐性関連1)" },   // 耐性関連パラメータの左の列（項目名と値。2026-11-25 ユーザー指定）
+  { name: "種族", sel: "dl.kv .k-r-race, #list th.k-r-race", prop: "color", def: "#14a7ff" },
+  { name: "地耐性", sel: "dl.kv .k-r-earth, #list th.k-r-earth", prop: "color", def: "#cd8f0a" },
+  { name: "水耐性", sel: "dl.kv .k-r-water, #list th.k-r-water", prop: "color", def: "#66c4ff" },
+  { name: "火耐性", sel: "dl.kv .k-r-fire, #list th.k-r-fire", prop: "color", def: "#f85994" },
+  { name: "風耐性", sel: "dl.kv .k-r-wind, #list th.k-r-wind", prop: "color", def: "#4ab538" },
+  { name: "光耐性", sel: "dl.kv .k-r-light, #list th.k-r-light", prop: "color", def: "#fcff4c" },
+  { name: "闇耐性", sel: "dl.kv .k-r-dark, #list th.k-r-dark", prop: "color", def: "#c25ef1" },
+  { tab: "文字色(耐性関連2)" },   // 耐性関連パラメータの右の列
+  { name: "特殊抵抗", sel: "dl.kv .k-r-ail, #list th.k-r-ail", prop: "color", def: "#b17bff" },
+  { name: "防御回数", sel: "dl.kv .k-r-grd, #list th.k-r-grd", prop: "color", def: "#7fd0fa" },
+  { name: "防御軽減", sel: "dl.kv .k-r-grdcut, #list th.k-r-grdcut", prop: "color", def: "#7ffa95" },
+  { name: "無耐性", sel: "dl.kv .k-r-none, #list th.k-r-none", prop: "color", def: "#b4b4b4" },
+  { name: "武耐性", sel: "dl.kv .k-r-phys, #list th.k-r-phys", prop: "color", def: "#b7b7b7" },
+  { name: "気絶耐性", sel: "dl.kv .k-r-stun, #list th.k-r-stun", prop: "color", def: "#df5e1c" },
+  { name: "鋼体", sel: "dl.kv .k-r-armor, #list th.k-r-armor, #list td.k-r-armor", prop: "color", def: "#a3c5ff" },
+  { tab: "文字色(タゲ選択)" },
+  { name: "近距離", sel: ".k-tnear", prop: "color", def: "#f6b26b" },
+  { name: "遠距離", sel: ".k-tfar", prop: "color", def: "#76d7ea" },
+  { name: "低HP", sel: ".k-tlow", prop: "color", def: "#4a86e8" },
+  { name: "高HP", sel: ".k-thigh", prop: "color", def: "#93c47d" },
+  { name: "詠唱中", sel: ".k-tcast", prop: "color", def: "#ffd966" },
+];
+const BG_KEY = APP + "Colors_v2", BG_POS_KEY = APP + "ColorsDlgPos_v1";
+const BG_ITEMS = COLOR_ITEMS.filter(it => it.name && (it.var || (it.sel && it.prop)));
+let BG_USER = {};
+try { BG_USER = JSON.parse(localStorage.getItem(BG_KEY) || "{}") || {}; } catch (e) { BG_USER = {}; }
+const bgSave = () => { try { localStorage.setItem(BG_KEY, JSON.stringify(BG_USER)); } catch (e) {} };
+let bgTry = null;   // 仮に反映している [項目名, 色]
+const bgStyle = document.createElement("style"); document.head.appendChild(bgStyle);
+const bgTarget = it => it.var ? it.var : `${it.sel} { ${it.prop} }`;
+function bgPaint() {   // 変えた項目(と仮の色)をページに反映。変えていない項目は雛形の CSS のまま
+  const st = document.documentElement.style, rules = [];
+  BG_ITEMS.forEach(it => {
+    const c = bgTry && bgTry[0] === it.name ? bgTry[1] : BG_USER[it.name];
+    if (it.var) { if (c) st.setProperty(it.var, c); else st.removeProperty(it.var); }
+    else if (c) rules.push(`${it.sel} { ${it.prop}: ${c} !important; }`);
+  });
+  bgStyle.textContent = rules.join("\n");
+}
+const toHex = c => { const m = String(c).match(/[\d.]+/g); if (!m || (m.length > 3 && Number(m[3]) === 0)) return null; return "#" + m.slice(0, 3).map(x => ("0" + Math.round(Number(x)).toString(16)).slice(-2)).join(""); };
+function bgDefOf(it) {   // 初めの色 = 変える前にページに出ている色(調整中の上書きを一時的に外して読む)
+  const st = document.documentElement.style, saved = BG_ITEMS.filter(x => x.var).map(x => [x.var, st.getPropertyValue(x.var)]);
+  saved.forEach(x => st.removeProperty(x[0])); bgStyle.disabled = true;
+  let c = null;
+  if (it.var) { const v = getComputedStyle(document.documentElement).getPropertyValue(it.var).trim(); c = /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : toHex(v); }
+  else {
+    let el = document.querySelector(it.sel);
+    while (el && !(c = toHex(getComputedStyle(el)[it.prop.replace(/-([a-z])/g, (m, x) => x.toUpperCase())])) && /background/.test(it.prop)) el = el.parentElement;   // 背景が透明なら親の背景
+  }
+  saved.forEach(x => { if (x[1]) st.setProperty(x[0], x[1]); }); bgStyle.disabled = false;
+  return c || it.def || "#000000";
+}
+const bgColorOf = it => BG_USER[it.name] || bgDefOf(it);
+const bgItem = name => BG_ITEMS.find(it => it.name === name);
+const bgRowEl = name => [...$("bgList").querySelectorAll(".bgrow")].find(r => r.dataset.a === name);
+function bgRowUpd(it) {   // 名前の ● = 初めの色から変えた
+  const r = bgRowEl(it.name); if (!r) return;
+  r.querySelector(".nm").textContent = it.name; r.querySelector(".nm").title = it.name + "\n" + bgTarget(it);   // 名前が … で省略されても、マウスを乗せると全部見える
+  r.querySelector(".mk").textContent = BG_USER[it.name] ? "●" : "";
+  r.querySelector(".sw").style.background = bgColorOf(it);
+}
+// タブ（このページで足した。COLOR_ITEMS の { tab } で区切る）。選んだタブは localStorage（tod2mon_ColorsTab_v1）。変えた項目があるタブには ●
+const BG_TABS = [];
+COLOR_ITEMS.forEach(it => { if (it.tab) BG_TABS.push({ name: it.tab, items: [] }); else if (BG_TABS.length) BG_TABS[BG_TABS.length - 1].items.push(it); });
+let bgTab = 0;
+try { bgTab = Math.min(BG_TABS.length - 1, Math.max(0, Number(localStorage.getItem(APP + "ColorsTab_v1")) || 0)); } catch (e) { bgTab = 0; }
+const bgTabsDraw = () => { $("bgTabs").innerHTML = BG_TABS.map((t, k) => `<button type="button" class="bgtab${k === bgTab ? " on" : ""}" data-k="${k}">${esc(t.name)}${t.items.some(it => BG_USER[it.name]) ? " ●" : ""}</button>`).join(""); };
+$("bgTabs").addEventListener("click", ev => {
+  const b = ev.target.closest(".bgtab"); if (!b) return;
+  pkCancel(); bgTab = Number(b.dataset.k);
+  try { localStorage.setItem(APP + "ColorsTab_v1", String(bgTab)); } catch (e) {}
+  bgFill();
+});
+let bgQuery = "";
+function bgFill() {
+  $("bgPk").hidden = true; $("bgMain").prepend($("bgPk"));
+  bgTabsDraw();
+  const q = bgQuery.trim().toLowerCase();
+  const COLOR_ITEMS = q ? BG_TABS.flatMap(t => { const hit = t.items.filter(it => BG_ITEMS.includes(it) && it.name.toLowerCase().includes(q)); return hit.length ? [{group: t.name}, ...hit] : []; })
+    : BG_TABS[bgTab].items;   // 一覧は選んだタブの項目だけ（検索中は全タブの一致した項目）
+  $("bgList").innerHTML = COLOR_ITEMS.map(it => it.group ? `<div class="bggrp"></div>` : BG_ITEMS.includes(it) ? `<div class="bgrow"><span class="nm"></span><b class="mk"></b><button type="button" class="sw" title="色を選ぶ"></button><button type="button" class="rs">初期色に戻す</button></div>` : "").join("");
+  const rows = $("bgList").children; let i = 0;
+  COLOR_ITEMS.forEach(it => { if (it.group) rows[i++].textContent = it.group; else if (BG_ITEMS.includes(it)) rows[i++].dataset.a = it.name; });
+  COLOR_ITEMS.filter(it => BG_ITEMS.includes(it)).forEach(bgRowUpd);
+}
+// カラーピッカーの項目名検索（Ctrl+F。2026-11-28 ユーザー指定）
+(() => {
+  const fi = document.createElement("input");
+  fi.id = "bgFind"; fi.type = "search"; fi.placeholder = "項目名で検索（Ctrl+F）"; fi.autocomplete = "off"; fi.spellcheck = false; fi.hidden = true;
+  $("bgList").before(fi);
+  const run = () => { bgQuery = fi.value; bgFill(); if (typeof bgFitH === "function") bgFitH(); };
+  fi.addEventListener("input", run);
+  fi.addEventListener("keydown", ev => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); fi.value = ""; fi.hidden = true; run(); } });
+  document.addEventListener("keydown", ev => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.key.toLowerCase() !== "f" || !$("bgDlg").open) return;
+    ev.preventDefault(); fi.hidden = false; fi.focus(); fi.select(); if (typeof bgFitH === "function") bgFitH();
+  }, true);
+})();
+const bgAskShow = on => { $("bgAsk").hidden = !on; $("bgMain").hidden = on; };
+function bgPlace(x, y) {   // 画面からはみ出さないように置く
+  const d = $("bgDlg");
+  d.style.left = Math.max(0, Math.min(x, innerWidth - d.offsetWidth)) + "px"; d.style.top = Math.max(0, Math.min(y, innerHeight - d.offsetHeight)) + "px";
+}
+function bgSavePos() {   // [左, 上, 決めた高さ, 決めた横幅(0 = 中身に合わせる)]
+  const d = $("bgDlg"), r = d.getBoundingClientRect(); if (!r.width) return;
+  try { localStorage.setItem(BG_POS_KEY, JSON.stringify([Math.round(r.left), Math.round(r.top), Math.round(bgWantH || r.height), Math.round(parseFloat(d.style.width) || 0)])); } catch (e) {}
+}
+// 枠の大きさ(2026-11-25 ユーザー指定): 右辺のドラッグで横幅、下辺のドラッグで縦幅。
+// 高さは決めた高さ(bgWantH)と中身の高さの小さい方(中身より下には伸ばせない)。中身が変わるたびに合わせ直す。横幅はタブが 3 行になる幅には縮めない
+let bgWantH = 0;
+function bgNatH() { const d = $("bgDlg"), s = d.style.height; d.style.height = ""; const n = d.offsetHeight; d.style.height = s; return n; }
+function bgFitH() {
+  const d = $("bgDlg"); if (!d.open) return;
+  const n = Math.min(bgNatH(), innerHeight), h = bgWantH ? Math.min(bgWantH, n) : n;
+  d.style.height = h < n - 0.5 ? h + "px" : "";
+}
+function bgTabRows() { return new Set([...document.querySelectorAll("#bgTabs .bgtab")].map(b => b.offsetTop)).size; }
+function bgEdgeDrag(el, axis) {
+  el.addEventListener("pointerdown", ev => {
+    if (ev.button !== 0) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const d = $("bgDlg"), r = d.getBoundingClientRect(), sx = ev.clientX, sy = ev.clientY;
+    let okW = r.width;
+    document.body.classList.add("bg-resizing"); document.body.style.cursor = axis === "x" ? "ew-resize" : "ns-resize";
+    const mv = e => {
+      if (axis === "x") {
+        const w = Math.max(360, Math.min(innerWidth - r.left, r.width + e.clientX - sx));
+        d.style.width = w + "px";
+        if (bgTabRows() > 2 || $("bgList").scrollWidth > $("bgList").clientWidth + 1) d.style.width = okW + "px"; else okW = w;   // タブが 3 行・一覧がはみ出す幅にはしない
+        bgFitH();
+      } else { bgWantH = Math.max(160, Math.min(innerHeight - r.top, r.height + e.clientY - sy)); bgFitH(); }
+    };
+    const up = () => {
+      removeEventListener("pointermove", mv); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
+      document.body.classList.remove("bg-resizing"); document.body.style.cursor = ""; bgSavePos();
+    };
+    addEventListener("pointermove", mv); addEventListener("pointerup", up); addEventListener("pointercancel", up);
+  });
+}
+bgEdgeDrag($("bgDlg").querySelector(".bg-edge-r"), "x");
+bgEdgeDrag($("bgDlg").querySelector(".bg-edge-b"), "y");
+{ let q = 0; const later = () => { if (!q) q = requestAnimationFrame(() => { q = 0; bgFitH(); }); };
+  new MutationObserver(later).observe($("bgDlg"), { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "class"] });
+  addEventListener("resize", later); }
+$("bgBtn").addEventListener("click", () => {
+  if ($("bgDlg").open) { $("bgDlg").close(); return; }
+  bgAskShow(false); bgFill();
+  let pos = null; try { pos = JSON.parse(localStorage.getItem(BG_POS_KEY) || "null"); } catch (e) { pos = null; }
+  const d = $("bgDlg");
+  d.style.height = ""; d.style.width = pos && pos[3] ? pos[3] + "px" : ""; d.show();   // モーダルにしない(開いたままページを触って見比べられる)
+  if (bgTabRows() > 2) d.style.width = "";   // 覚えた横幅でタブが 3 行になるなら中身に合わせる
+  bgWantH = pos && pos[2] ? pos[2] : Math.round(innerHeight * .7);   // 覚えた高さ・初めは画面の 7 割。ただし中身より高くはしない(bgFitH)
+  bgFitH();
+  if (pos) bgPlace(pos[0], pos[1]); else bgPlace((innerWidth - d.offsetWidth) / 2, 80);
+});
+(() => {   // 見出しをつかんで動かす
+  const h = $("bgTitle"); let dx = 0, dy = 0, on = false;
+  h.addEventListener("pointerdown", e => { if (e.target.closest(".bg-x")) return; const r = $("bgDlg").getBoundingClientRect(); on = true; dx = e.clientX - r.left; dy = e.clientY - r.top; h.setPointerCapture(e.pointerId); e.preventDefault(); });
+  h.addEventListener("pointermove", e => { if (on) bgPlace(e.clientX - dx, e.clientY - dy); });
+  h.addEventListener("pointerup", () => { if (on) { on = false; bgSavePos(); } });
+})();
+if (window.ResizeObserver) new ResizeObserver(() => { if ($("bgDlg").open) bgSavePos(); }).observe($("bgDlg"));
+// ピッカー
+let PK = { h: 0, s: 0, v: 0 }, pkArea = null;
+const hexRgb = x => { const m = /^#?([0-9a-f]{6})$/i.exec(String(x).trim()); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+const rgbHex = r => "#" + r.map(x => ("0" + Math.round(x).toString(16)).slice(-2)).join("");
+function rgbHsv(c) {
+  const r = c[0] / 255, g = c[1] / 255, b = c[2] / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; let h = 0;
+  if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: (h * 60 + 360) % 360, s: mx ? d / mx : 0, v: mx };
+}
+function hsvRgb(h, s, v) {
+  const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c, k = Math.floor(h / 60) % 6;
+  return [[c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x]][k].map(y => (y + m) * 255);
+}
+const pkHex = () => rgbHex(hsvRgb(PK.h, PK.s, PK.v));
+function pkDraw(keepHex) {
+  $("pkSv").style.backgroundColor = `hsl(${PK.h},100%,50%)`;
+  $("pkSvK").style.left = (PK.s * 100) + "%"; $("pkSvK").style.top = ((1 - PK.v) * 100) + "%";
+  $("pkHK").style.left = (PK.h / 360 * 100) + "%";
+  const hx = pkHex(); $("pkPv").style.background = hx; if (!keepHex) $("pkHex").value = hx;
+}
+function pkSet(hex) { const c = hexRgb(hex); if (c) { PK = rgbHsv(c); pkDraw(); } }
+// 試した色の履歴(2026-11-25 ユーザー指定): 項目ごとに、その項目で「決定」した色を新しい順に 16 色まで(同じ色は先頭へ)。押すとその色をピッカーに入れる(決定は別)。
+// 前は全項目共通だった(ColorsHist_v1)。{ 項目名: [色, …] } を ColorsHist_v2 に覚える
+const BG_HIST_KEY = APP + "ColorsHist_v2", BG_HIST_MAX = 16;
+let BG_HIST = {}; try { BG_HIST = JSON.parse(localStorage.getItem(BG_HIST_KEY) || "{}") || {}; } catch (e) { BG_HIST = {}; }
+if (Array.isArray(BG_HIST) || typeof BG_HIST !== "object") BG_HIST = {};
+try { localStorage.removeItem(APP + "ColorsHist_v1"); } catch (e) {}
+function histAdd(a, c) { BG_HIST[a] = [c].concat((BG_HIST[a] || []).filter(x => x !== c)).slice(0, BG_HIST_MAX); try { localStorage.setItem(BG_HIST_KEY, JSON.stringify(BG_HIST)); } catch (e) {} }
+function histDraw(a) { $("pkHist").innerHTML = (BG_HIST[a] || []).map(c => `<button type="button" data-c="${c}" title="${c}" style="background:${c}"></button>`).join(""); }
+$("pkHist").addEventListener("click", ev => { const c = ev.target.dataset && ev.target.dataset.c; if (c) { pkSet(c); pkLive(); } });
+function pkLive() { if (pkArea !== null) { bgTry = [pkArea, pkHex()]; bgPaint(); } }
+function pkOpen(name) { pkArea = name; bgRowEl(name).after($("bgPk")); pkSet(bgColorOf(bgItem(name))); histDraw(name); $("bgPk").hidden = false; }
+function pkCancel() { if (!$("bgPk").hidden) { $("bgPk").hidden = true; pkArea = null; bgTry = null; bgPaint(); } }
+function pkDrag(el, fn) {
+  el.addEventListener("pointerdown", e => { el.setPointerCapture(e.pointerId); fn(e); e.preventDefault(); });
+  el.addEventListener("pointermove", e => { if (el.hasPointerCapture(e.pointerId)) fn(e); });
+}
+pkDrag($("pkSv"), e => { const r = $("pkSv").getBoundingClientRect(); PK.s = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); PK.v = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height)); pkDraw(); pkLive(); });
+pkDrag($("pkH"), e => { const r = $("pkH").getBoundingClientRect(); PK.h = Math.max(0, Math.min(359.9, (e.clientX - r.left) / r.width * 360)); pkDraw(); pkLive(); });
+$("pkHex").addEventListener("input", ev => { ev.stopPropagation(); const c = hexRgb($("pkHex").value); if (c) { PK = rgbHsv(c); pkDraw(true); pkLive(); } });
+$("pkNo").addEventListener("click", pkCancel);   // キャンセル(決定せずに閉じる。ピッカーの外を押したときと同じ)
+$("pkHex").addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); $("pkOk").click(); } });
+$("bgList").addEventListener("click", ev => {
+  const row = ev.target.closest(".bgrow"); if (!row) return;
+  const a = row.dataset.a;
+  if (ev.target.classList.contains("sw")) { const same = pkArea === a && !$("bgPk").hidden; pkCancel(); if (!same) pkOpen(a); }
+  else if (ev.target.classList.contains("rs")) { pkCancel(); delete BG_USER[a]; bgSave(); bgPaint(); bgRowUpd(bgItem(a)); bgTabsDraw(); }
+});
+document.addEventListener("pointerdown", ev => {   // ピッカーの外を押したら、決定せずに閉じる(開いている行の色の見本は上の click で閉じる)
+  if ($("bgPk").hidden || $("bgPk").contains(ev.target)) return;
+  const row = ev.target.closest && ev.target.closest(".bgrow");
+  if (row && row.dataset.a === pkArea && ev.target.classList.contains("sw")) return;
+  pkCancel();
+}, true);
+$("pkOk").addEventListener("click", () => {
+  const a = pkArea; if (a === null) return;
+  const it = bgItem(a), c = pkHex();
+  delete BG_USER[a]; bgPaint();   // 初めの色と同じなら「変更なし」
+  if (c !== bgDefOf(it)) BG_USER[a] = c;
+  histAdd(a, c);
+  bgSave(); bgTry = null; bgPaint(); $("bgPk").hidden = true; pkArea = null; bgRowUpd(it); bgTabsDraw();
+});
+$("bgDlg").addEventListener("close", () => { bgSavePos(); $("bgPk").hidden = true; pkArea = null; bgTry = null; bgPaint(); bgAskShow(false); });
+document.addEventListener("keydown", ev => {   // Esc: ピッカーが開いていればピッカーだけ閉じる、無ければポップアップを閉じる
+  if (ev.key !== "Escape" || !$("bgDlg").open) return;
+  ev.preventDefault();
+  if (!$("bgPk").hidden) pkCancel(); else $("bgDlg").close();
+});
+$("bgCopy").addEventListener("click", () => {   // 変えた項目だけを、項目名・新しい色・元の色・変える先 の形でコピー
+  const ks = BG_ITEMS.filter(it => BG_USER[it.name]);
+  const txt = ks.length ? ks.map(it => `${it.name}: ${BG_USER[it.name]}   (元 ${bgDefOf(it)})   [${bgTarget(it)}]`).join("\n") : "(変更なし)";
+  const r = $("bgCopy").getBoundingClientRect();
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => flashCopied(r.left, r.top), () => {});
+});
+$("bgAll").addEventListener("click", () => { pkCancel(); bgAskShow(true); });
+$("bgYes").addEventListener("click", () => { BG_USER = {}; bgSave(); bgTry = null; bgPaint(); bgFill(); bgAskShow(false); });
+// 覚えた色が、いまの初めの色(CSS に書き込んだ後の色)と同じなら「変更なし」に戻す(CSS に書き込んだ変更が「変更をコピー」に残らないように)
+{ let ch = false; for (const a of Object.keys(BG_USER)) { const it = bgItem(a); if (!it || BG_USER[a] === bgDefOf(it)) { delete BG_USER[a]; ch = true; } } if (ch) bgSave(); }
+$("bgNo").addEventListener("click", () => bgAskShow(false));
+$("bgClose").addEventListener("click", () => $("bgDlg").close());
+$("bgDlg").querySelector(".bg-x").addEventListener("click", () => $("bgClose").click());   // 右上の ×（閉じるボタンと同じ）
+bgPaint();
+})();
+
+// 右端のボタンの並び（#sideBtns）をドラッグで上下に動かす（2026-11-28 ユーザーの依頼）。右端にくっつけたまま縦だけ動かす。
+// 位置は画面の高さに対する割合（並びの中心）で localStorage tod2mon_sideBtns_v1 に覚える。4px 以上動かしたときだけドラッグで、そのあとのクリックは無視
+(() => {
+  const KEY = "tod2mon_sideBtns_v1", el = document.getElementById("sideBtns");
+  if (!el) return;
+  const VH = () => document.documentElement.clientHeight;
+  const put = f => {   // f = 中心の位置（画面の高さに対する割合）。並びがはみ出さないように詰める
+    const h = el.offsetHeight / 2, y = Math.max(h + 4, Math.min(VH() - h - 4, f * VH()));
+    el.style.top = y + "px";
+  };
+  let frac = 0.329;   // 既定（2026-11-28 ユーザーの Edge の保存 0.2560…）
+  try { const v = Number(localStorage.getItem(KEY)); if (v > 0 && v < 1) frac = v; } catch (e) {}
+  put(frac);
+  addEventListener("resize", () => put(frac));
+  let y0 = 0, t0 = 0, on = false, moved = false;
+  el.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || !document.body.classList.contains("dev")) return;   // 動かせるのは開発者モードだけ（2026-11-28 ユーザー指定）
+    on = true; moved = false; y0 = e.clientY; t0 = el.getBoundingClientRect().top + el.offsetHeight / 2;
+  });   // ポインターはドラッグが始まってから捕まえる（押したときに捕まえると、クリックがボタンに届かず窓が開かない）
+  el.addEventListener("pointermove", e => {
+    if (!on) return;
+    if (!moved && Math.abs(e.clientY - y0) < 4) return;
+    if (!moved) el.setPointerCapture(e.pointerId);
+    moved = true; el.classList.add("dragging");
+    frac = (t0 + e.clientY - y0) / VH(); put(frac);
+  });
+  el.addEventListener("pointerup", () => {
+    if (!on) return;
+    on = false; el.classList.remove("dragging");
+    if (moved) { frac = (el.getBoundingClientRect().top + el.offsetHeight / 2) / VH(); try { localStorage.setItem(KEY, String(frac)); } catch (e) {} }
+  });
+  el.addEventListener("click", e => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);   // ドラッグの後のクリックで窓を開かない
+})();
+
